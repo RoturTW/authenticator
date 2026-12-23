@@ -155,11 +155,12 @@ export const vault = {
     return fresh.map((f) => f.id);
   },
 
-  /* Puts back an entry just deleted, still encrypted, so it works for unreadable ones too. */
+  /* Puts back an entry just deleted. Encrypted again when it can be read, in case the passcode was changed since. */
   async putBack(entry) {
     const { key } = this;
-    await post('/api/entry', { ...entry.sealed, from: '', verifier: this.lock.verifier });
-    if (this.key === key) this.codes.push(entry);
+    const sealed = entry.code ? await encrypt(key, entry.id, entry.code) : entry.sealed;
+    await post('/api/entry', { ...sealed, from: '', verifier: this.lock.verifier });
+    if (this.key === key) this.codes.push({ ...entry, sealed });
   },
 
   async remove(id) {
@@ -171,11 +172,12 @@ export const vault = {
   /* Every entry is encrypted again and saved in one go. One that can't be read stays as it is. */
   async changePasscode(passcode) {
     const { key, lock } = await newLock(passcode);
-    const codes = await Promise.all(this.codes.map(async (entry) => {
+    const before = this.codes.map((entry) => ({ ...entry }));
+    const codes = await Promise.all(before.map(async (entry) => {
       const code = entry.code ?? await decrypt(this.key, entry.sealed);
       return { id: entry.id, code, sealed: code ? await encrypt(key, entry.id, code) : entry.sealed };
     }));
-    const entries = codes.map(({ sealed }, i) => ({ ...sealed, from: this.codes[i].sealed.nonce }));
+    const entries = codes.map(({ sealed }, i) => ({ ...sealed, from: before[i].sealed.nonce }));
     await post('/api/passcode', { ...lock, current: this.lock.verifier, entries });
     Object.assign(this, { key, lock, codes });
   },

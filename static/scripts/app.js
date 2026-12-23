@@ -151,7 +151,7 @@ async function submitPasscode() {
   $('codes-passcode').classList.add('is-busy');
   try {
     if (mode === 'confirm') {
-      if (changing) await vault.changePasscode(digits);
+      if (changing) await inTurn(() => vault.changePasscode(digits));
       else await vault.create(digits);
       passcode.first = '';
       passcode.changing = false;
@@ -277,15 +277,19 @@ function reread() {
 /* Changes to the vault take turns. The button is busy until its own is done, so pressing it
    twice only counts once. Resolves to whether it worked. */
 let turn = Promise.resolve();
-function change(run, options = {}) {
-  if (options.button?.getAttribute('aria-busy')) return Promise.resolve(false);
-  options.button?.setAttribute('aria-busy', 'true');
-  const mine = turn.then(() => takeTurn(run, options));
-  turn = mine;
+function inTurn(run) {
+  const mine = turn.then(run);
+  turn = mine.catch(() => {});
   return mine;
 }
 
-async function takeTurn(run, { button, onError }) {
+function change(run, options = {}) {
+  if (options.button?.getAttribute('aria-busy')) return Promise.resolve(false);
+  options.button?.setAttribute('aria-busy', 'true');
+  return inTurn(() => takeTurn(run, options));
+}
+
+async function takeTurn(run, { button, onError, onStale }) {
   const { key } = vault;
   try {
     await run();
@@ -296,6 +300,7 @@ async function takeTurn(run, { button, onError }) {
     if (error.status === 409) {
       for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
       await catchUp(error);
+      onStale?.(error);
     } else if (onError) onError(error);
     else toast(error.message, { danger: true });
     return false;
@@ -696,7 +701,7 @@ function showRecovery(edit) {
     $('recovery-text').value = list.map((r) => r.code).join('\n');
     return;
   }
-  $('recovery-list').replaceChildren(...list.map((item, i) => {
+  $('recovery-list').replaceChildren(...list.map((item) => {
     const li = make('li', item.used ? 'is-used' : '');
     const copy = make('button', 'recovery__code', item.code);
     copy.title = 'Copy';
@@ -706,9 +711,14 @@ function showRecovery(edit) {
     box.type = 'checkbox';
     box.checked = item.used;
     box.addEventListener('change', async () => {
-      const now = find(editing).code;
-      const ok = await change(() => vault.save(editing, { ...now, recovery: now.recovery.map((r, at) => (at === i ? { ...r, used: box.checked } : r)) }));
-      if (!ok) box.checked = !box.checked;
+      const id = editing;
+      const used = box.checked;
+      // Read when its turn comes, so ticking two quickly keeps both.
+      const ok = await change(async () => {
+        const { code: now } = find(id);
+        await vault.save(id, { ...now, recovery: now.recovery.map((r) => (r.code === item.code ? { ...r, used } : r)) });
+      });
+      if (!ok) box.checked = !used;
       else {
         li.classList.toggle('is-used', box.checked);
         render();
@@ -722,15 +732,16 @@ function showRecovery(edit) {
 
 async function saveRecovery(event) {
   event.preventDefault();
-  const { code } = find(editing);
-  const used = new Set(code.recovery?.filter((r) => r.used).map((r) => r.code));
-  const recovery = readRecovery($('recovery-text').value).map((text) => ({ code: text, used: used.has(text) }));
+  const id = editing;
+  const list = readRecovery($('recovery-text').value);
   const error = (message) => { $('recovery-error').textContent = message; $('recovery-error').hidden = false; };
-  if (!recovery.length && !code.recovery?.length) return error('Paste at least one code.');
+  if (!list.length && !find(id).code.recovery?.length) return error('Paste at least one code.');
   await change(async () => {
-    await vault.save(editing, { ...code, recovery });
+    const { code } = find(id);
+    const used = new Set(code.recovery?.filter((r) => r.used).map((r) => r.code));
+    await vault.save(id, { ...code, recovery: list.map((text) => ({ code: text, used: used.has(text) })) });
     render();
-    if (recovery.length) showRecovery(false);
+    if (list.length) showRecovery(false);
     else $('recovery-dialog').close();
   }, { button: event.submitter, onError: (e) => error(e.message) });
 }
@@ -747,10 +758,12 @@ function openDelete(id) {
 
 /* Undo stays on offer until it works: this may be the only copy of the code. */
 function offerUndo(entry, message, danger) {
+  const again = (error) => offerUndo(entry, error.message, true);
   toast(message, { danger, action: ['Undo', () => change(async () => {
+    if (!vault.key) throw new Error(`Unlock your codes to put ${label(entry.code)} back`);
     await vault.putBack(entry);
     render([entry.id]);
-  }, { onError: (error) => offerUndo(entry, error.message, true) })] });
+  }, { onError: again, onStale: again })] });
 }
 
 async function deleteCode() {

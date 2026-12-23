@@ -25,6 +25,7 @@ rotur-apps { display: inline-flex; flex: 0 0 auto; }
 
 .r-apps {
   position: fixed;
+  box-sizing: border-box;
   inset: var(--top, auto) auto var(--bottom, auto) var(--left, auto);
   width: 344px;
   max-width: calc(100vw - 24px);
@@ -65,19 +66,22 @@ rotur-apps { display: inline-flex; flex: 0 0 auto; }
   width: 44px;
   height: 44px;
   border-radius: 13px;
-  background: color-mix(in srgb, var(--c) 14%, transparent);
+  /* Dark whatever the page's theme, like an app icon, so pale colours still show. */
+  background: color-mix(in srgb, var(--c) 17%, #111);
+  color: var(--c);
   transition: background-color var(--r-duration) var(--r-ease), transform 260ms cubic-bezier(0.3, 1.8, 0.5, 1);
 }
 .r-apps__tile > svg { width: 26px; height: 26px; }
+.r-apps__tile > svg svg, .r-elsewhere > a > svg svg { color: inherit; }
 .r-apps__name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .r-apps .r-apps__app[aria-current] { background: var(--r-surface-hover); color: var(--r-text); }
 .r-apps__app[aria-current] .r-apps__name { font-weight: 600; }
 .r-apps:popover-open .r-apps__tile { animation: r-apps-pop 320ms cubic-bezier(0.3, 1.5, 0.5, 1) calc(var(--i, 0) * 12ms) backwards; }
-.r-apps__app:focus-visible .r-apps__tile { background: color-mix(in srgb, var(--c) 24%, transparent); }
+.r-apps__app:focus-visible .r-apps__tile { background: color-mix(in srgb, var(--c) 28%, #111); }
 .r-apps__app:active .r-apps__tile { transform: scale(0.92); }
 @media (hover: hover) {
   .r-apps .r-apps__app:hover { color: var(--r-text); }
-  .r-apps__app:hover .r-apps__tile { background: color-mix(in srgb, var(--c) 24%, transparent); transform: translateY(-3px) rotate(-4deg); }
+  .r-apps__app:hover .r-apps__tile { background: color-mix(in srgb, var(--c) 28%, #111); transform: translateY(-3px) rotate(-4deg); }
   .r-apps__app:nth-child(even):hover .r-apps__tile { transform: translateY(-3px) rotate(4deg); }
   .r-apps__app:hover:active .r-apps__tile { transform: scale(0.92); }
 }
@@ -88,19 +92,19 @@ rotur-apps { display: inline-flex; flex: 0 0 auto; }
 
 .r-elsewhere { display: flex; flex-wrap: wrap; gap: 6px; }
 .r-elsewhere > a {
-  --tint: var(--c, var(--r-text));
+  --tint: var(--c, #eeeeef);
   display: grid;
   place-items: center;
   width: 36px;
   height: 36px;
   border-radius: 11px;
-  background: color-mix(in srgb, var(--tint) 12%, transparent);
-  color: var(--r-text);
+  background: color-mix(in srgb, var(--tint) 17%, #111);
+  color: var(--tint);
   transition: background-color var(--r-duration) var(--r-ease), transform 260ms cubic-bezier(0.3, 1.8, 0.5, 1);
 }
 .r-elsewhere > a > svg { width: 21px; height: 21px; }
 .r-elsewhere > a:active { transform: scale(0.92); }
-@media (hover: hover) { .r-elsewhere > a:hover:not(:active) { background: color-mix(in srgb, var(--tint) 22%, transparent); transform: translateY(-2px) rotate(-4deg); } }
+@media (hover: hover) { .r-elsewhere > a:hover:not(:active) { background: color-mix(in srgb, var(--tint) 28%, #111); transform: translateY(-2px) rotate(-4deg); } }
 
 @keyframes r-apps-open { from { opacity: 0; transform: scale(0.94); } }
 @keyframes r-apps-pop { from { opacity: 0; transform: translateY(8px) scale(0.7); } }

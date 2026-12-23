@@ -29,7 +29,7 @@
       <a href="#approve" data-view="approve"><svg aria-hidden="true"><use href="{{ assets }}/icons.svg#monitor-smartphone"/></svg><span>Sign in a device</span></a>
       <a href="#account" data-view="account"><svg aria-hidden="true"><use href="{{ assets }}/icons.svg#user-round"/></svg><span>Account</span></a>
     </nav>
-    <div class="r-topbar__actions"><rotur-apps app="authenticator"></rotur-apps></div>
+    <div class="r-topbar__actions"><rotur-account id="account-menu" app="authenticator" user="{{ username }}"></rotur-account></div>
   </header>
 
   <main>

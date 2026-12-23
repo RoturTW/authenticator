@@ -959,6 +959,7 @@ $('import').addEventListener('click', () => { if (needOpen('import more')) $('im
 $('import-file').addEventListener('change', (event) => importFile(event.target.files[0]));
 $('backup').addEventListener('click', exportFile);
 $('sign-out').addEventListener('click', signOut);
+$('account-menu').signOut = signOut;
 
 $('code-menu').addEventListener('keydown', menuKeys);
 document.addEventListener('click', closeMenu);

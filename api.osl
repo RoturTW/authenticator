@@ -81,17 +81,17 @@ def handleLogout(*serve.Context c) (
     c.json(200, { ok: true })
 )
 
-def answerFailure(*serve.Context c, object result) (
-    int status = (result.status ?? 0).toNum().as<int>
+def answerFailure(*serve.Context c, object outcome) (
+    int status = (outcome.status ?? 0).toNum().as<int>
     if status == 401 or status == 403 (
         c.json(401, { ok: false, error: refusedMessage(status) })
         return
     )
-    if status == 400 (
-        c.json(400, { ok: false, error: result.error.toStr() })
+    if status == 400 or status == 409 (
+        c.json(status, { ok: false, error: outcome.error.toStr() })
         return
     )
-    c.json(502, { ok: false, error: (result.error ?? "Rotur's files didn't answer. Try again in a moment.").toStr() })
+    c.json(502, { ok: false, error: (outcome.error ?? "Rotur's files didn't answer. Try again in a moment.").toStr() })
 )
 
 def handleGetVault(*serve.Context c) (
@@ -134,7 +134,7 @@ def handleSetup(*serve.Context c) (
         answerFailure(c, user)
         return
     )
-    object result = changeVault(token, user.username.toStr(), def(object vault, object data) -> (
+    object outcome = changeVault(token, user.username.toStr(), def(object vault, object data) -> (
         if data.salt != null (
             return "You already have a passcode. Unlock with it instead."
         )
@@ -144,28 +144,28 @@ def handleSetup(*serve.Context c) (
         data.entries = []
         return ""
     ))
-    if result.ok != true (
-        answerFailure(c, result)
+    if outcome.ok != true (
+        answerFailure(c, outcome)
         return
     )
     c.json(200, { ok: true })
 )
 
-def withVault(*serve.Context c, function change) (
+def withVault(*serve.Context c, def change) (
     string token = c.get("token").toStr()
     object user = lookupUser(token)
     if user.ok != true (
         answerFailure(c, user)
         return
     )
-    object result = changeVault(token, user.username.toStr(), def(object vault, object data) -> (
+    object outcome = changeVault(token, user.username.toStr(), def(object vault, object data) -> (
         if data.salt == null (
             return "Set a passcode first."
         )
         return change(data)
     ))
-    if result.ok != true (
-        answerFailure(c, result)
+    if outcome.ok != true (
+        answerFailure(c, outcome)
         return
     )
     c.json(200, { ok: true })
@@ -182,9 +182,26 @@ def handleSaveEntry(*serve.Context c) (
         return
     )
     withVault(c, def(object data) -> (
-        data.entries = upsertEntry((data.entries ?? []).assert(array), entry)
-        return ""
+        string problem = saveProblem(data, entry, (entry.verifier ?? "").toStr())
+        if problem == "" (
+            data.entries = upsertEntry(entriesOf(data), entry)
+        )
+        return problem
     ))
+)
+
+def readIncoming(*serve.Context c, object body) object (
+    array incoming = (body.entries ?? []).assert(array) catch (
+        c.json(400, { ok: false, error: "Those codes weren't sent properly." })
+        return { ok: false }
+    )
+    for entry in incoming (
+        if typeof(entry) != "object" or !isEncryptedEntry(entry) (
+            c.json(400, { ok: false, error: "Those codes weren't sent properly." })
+            return { ok: false }
+        )
+    )
+    return { ok: true, entries: incoming }
 )
 
 def handleImportEntries(*serve.Context c) (
@@ -192,19 +209,18 @@ def handleImportEntries(*serve.Context c) (
         c.json(400, { ok: false, error: "Those codes weren't sent properly." })
         return
     )
-    array incoming = (body.entries ?? []).assert(array) catch (
-        c.json(400, { ok: false, error: "Those codes weren't sent properly." })
+    object sent = readIncoming(c, body)
+    if sent.ok != true (
         return
     )
-    for entry in incoming (
-        if typeof(entry) != "object" or !isEncryptedEntry(entry) (
-            c.json(400, { ok: false, error: "Those codes weren't sent properly." })
-            return
-        )
-    )
+    array incoming = sent.entries.assert(array)
     withVault(c, def(object data) -> (
-        array entries = (data.entries ?? []).assert(array)
+        array entries = entriesOf(data)
         for entry in incoming (
+            string problem = saveProblem(data, entry.assert(object), (body.verifier ?? "").toStr())
+            if problem != "" (
+                return problem
+            )
             entries = upsertEntry(entries, entry)
         )
         data.entries = entries
@@ -219,7 +235,67 @@ def handleDeleteEntry(*serve.Context c) (
         return
     )
     withVault(c, def(object data) -> (
-        data.entries = removeEntry((data.entries ?? []).assert(array), id)
+        data.entries = removeEntry(entriesOf(data), id)
+        return ""
+    ))
+)
+
+// A new passcode means a new key, so every entry comes back encrypted again. Salt, verifier
+// and entries go in one write: a vault can't end up half under each passcode.
+def handlePasscode(*serve.Context c) (
+    object body = c.bodyJSON() catch (
+        c.json(400, { ok: false, error: "That request wasn't valid." })
+        return
+    )
+    string salt = (body.salt ?? "").toStr()
+    string verifier = (body.verifier ?? "").toStr()
+    int iterations = (body.iterations ?? 0).toNum().as<int>
+    if salt == "" or verifier == "" or iterations < 100000 (
+        c.json(400, { ok: false, error: "That request wasn't valid." })
+        return
+    )
+    object sent = readIncoming(c, body)
+    if sent.ok != true (
+        return
+    )
+    array incoming = sent.entries.assert(array)
+    withVault(c, def(object data) -> (
+        string problem = rekeyProblem(data, incoming, (body.current ?? "").toStr())
+        if problem != "" (
+            return problem
+        )
+        array entries = []
+        for entry in incoming (
+            entries = upsertEntry(entries, entry)
+        )
+        data.salt = salt
+        data.verifier = verifier
+        data.iterations = iterations
+        data.entries = entries
+        return ""
+    ))
+)
+
+// Starting over after forgetting the passcode. Nothing can read the codes without it, so
+// they go, and the next passcode begins an empty vault.
+def handleReset(*serve.Context c) (
+    object body = c.bodyJSON() catch (
+        c.json(400, { ok: false, error: "That request wasn't valid." })
+        return
+    )
+    object user = lookupUser(c.get("token").toStr())
+    if user.ok != true (
+        answerFailure(c, user)
+        return
+    )
+    if (body.username ?? "").toStr().toLower() != user.username.toStr().toLower() (
+        c.json(400, { ok: false, error: "That isn't your username." })
+        return
+    )
+    withVault(c, def(object data) -> (
+        for key in ["salt", "verifier", "iterations", "entries"] (
+            data.delete(key)
+        )
         return ""
     ))
 )

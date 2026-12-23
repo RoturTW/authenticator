@@ -182,7 +182,7 @@ def writeVault(string token, object vault, object data) boolean (
 // Every change is read-modify-write of the whole file, so one person's changes take turns:
 // two at once (an edit on a phone while a laptop adds a code) would otherwise lose one.
 // change gets the vault's data and returns an error message, or "" to save it.
-def changeVault(string token, string username, function change) object (
+def changeVault(string token, string username, def change) object (
     return sync.withLock("vault:" ++ username, def() -> (
         object vault = readVault(token)
         if vault.ok != true (
@@ -191,13 +191,21 @@ def changeVault(string token, string username, function change) object (
         object data = vault.data
         string problem = change(vault, data).toStr()
         if problem != "" (
-            return { ok: false, status: 400, error: problem }
+            return { ok: false, status: if isStale(problem) then 409 else 400, error: problem }
         )
         if !writeVault(token, vault, data) (
             return { ok: false, status: 502, error: "Rotur's files didn't save that. Try again in a moment." }
         )
         return { ok: true }
     )).assert(object)
+)
+
+// What changeVault answers with 409: the page asking is behind and should read the vault again.
+string passcodeMoved = "Your passcode was changed somewhere else. Enter the new one."
+string entryMoved = "That was changed on another device, so we've loaded the latest. Try again."
+
+def isStale(string problem) boolean (
+    return problem == passcodeMoved or problem == entryMoved
 )
 
 def isEncryptedEntry(object entry) boolean (
@@ -230,4 +238,58 @@ def removeEntry(array entries, string id) array (
         )
     )
     return remaining
+)
+
+def entriesOf(object data) array (
+    if data.entries == null (
+        return []
+    )
+    return data.entries.assert(array)
+)
+
+def entryNonce(array entries, string id) string (
+    for entry in entries (
+        if entry.id.toStr() == id (
+            return entry.nonce.toStr()
+        )
+    )
+    return ""
+)
+
+// Why an entry can't be saved, or "". verifier shows it was encrypted with the passcode the
+// vault has now; from is the nonce of the version it was made from, "" for a new entry, so a
+// page left open on another device can't put back an old copy.
+def saveProblem(object data, object entry, string verifier) string (
+    if data.verifier == null or verifier != data.verifier.toStr() (
+        return passcodeMoved
+    )
+    array entries = entriesOf(data)
+    if entryNonce(entries, entry.id.toStr()) != (entry.from ?? "").toStr() (
+        return entryMoved
+    )
+    return ""
+)
+
+// Why a new passcode can't be saved, or "". The page sends every entry again, encrypted with
+// the new key, so all of them must be there and made from the versions the vault has now.
+def rekeyProblem(object data, array incoming, string verifier) string (
+    if data.verifier == null or verifier != data.verifier.toStr() (
+        return passcodeMoved
+    )
+    array entries = entriesOf(data)
+    if incoming.len != entries.len (
+        return entryMoved
+    )
+    object seen = {}
+    for entry in incoming (
+        string problem = saveProblem(data, entry.assert(object), verifier)
+        if problem != "" (
+            return problem
+        )
+        if seen.contains(entry.id.toStr()) (
+            return entryMoved
+        )
+        seen[entry.id.toStr()] = true
+    )
+    return ""
 )

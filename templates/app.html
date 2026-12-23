@@ -2,266 +2,233 @@
 <html lang="en" data-user="{{ username }}">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#000000">
   <meta name="referrer" content="no-referrer">
   <title>roturAuth</title>
   <link rel="manifest" href="/static/manifest.json">
+  <link rel="icon" href="/static/icons/icon-192.png">
   <link rel="apple-touch-icon" href="/static/icons/icon-192.png">
-  <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black">
-  <meta name="apple-mobile-web-app-title" content="roturAuth">
   <link rel="stylesheet" href="/static/rotur-ui/fonts.css">
   <link rel="stylesheet" href="/static/rotur-ui/tokens.css">
   <link rel="stylesheet" href="/static/rotur-ui/base.css">
   <link rel="stylesheet" href="/static/rotur-ui/components.css">
-  <link rel="stylesheet" href="/static/accent.css">
+  <link rel="stylesheet" href="/static/rotur-ui/apps/apps.css">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="roturAuth">
   <link rel="stylesheet" href="/static/app.css">
   <script src="/static/scripts/accent.js"></script>
+  <script type="module" src="/static/rotur-ui/apps/apps.js"></script>
 </head>
 <body>
-  <!-- Opening: the vault is being fetched. -->
-  <div class="screen screen--center" id="screen-loading" role="status">
-    <span class="r-spinner" aria-hidden="true"></span>
-    <p class="r-meta">Opening your codes</p>
-  </div>
+  <header class="r-topbar bar">
+    <a class="r-brand" href="#codes"><svg aria-hidden="true"><use href="/static/icons.svg#key-round"/></svg>roturAuth</a>
+    <nav class="tabs" id="tabs" aria-label="roturAuth">
+      <a href="#codes" data-view="codes"><svg aria-hidden="true"><use href="/static/icons.svg#layout-grid"/></svg><span>Codes</span></a>
+      <a href="#approve" data-view="approve"><svg aria-hidden="true"><use href="/static/icons.svg#monitor-smartphone"/></svg><span>Sign in a device</span></a>
+      <a href="#account" data-view="account"><svg aria-hidden="true"><use href="/static/icons.svg#user-round"/></svg><span>Account</span></a>
+    </nav>
+    <div class="r-topbar__actions"><rotur-apps app="authenticator"></rotur-apps></div>
+  </header>
 
-  <!-- Couldn't open the vault. -->
-  <div class="screen screen--center" id="screen-error" hidden>
-    <div class="r-empty">
-      <div class="r-empty__icon"><svg aria-hidden="true"><use id="error-icon" href="/static/icons.svg#circle-alert"/></svg></div>
-      <h1 class="r-empty__title" id="error-title"></h1>
-      <p class="r-empty__text" id="error-text"></p>
-      <button class="r-btn r-btn--primary" id="error-action" type="button"></button>
-    </div>
-  </div>
+  <main>
+    <section class="view view--codes" id="view-codes" aria-label="Codes" hidden>
+      <div class="centre" id="codes-loading" role="status"><span class="r-spinner" aria-hidden="true"></span><span class="sr-only">Opening your codes</span></div>
 
-  <!-- Choosing, confirming or entering the passcode. -->
-  <div class="screen screen--center passcode" id="screen-passcode" hidden>
-    <div class="passcode__head">
-      <h1 class="passcode__title" id="passcode-title"></h1>
-      <p class="passcode__hint" id="passcode-hint"></p>
-    </div>
-    <div class="passcode__dots" id="passcode-dots" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
-    <p class="passcode__message" id="passcode-message" role="alert"></p>
-    <div class="numpad" id="numpad" role="group" aria-label="Passcode keypad">
-      <button type="button" data-digit="1">1</button>
-      <button type="button" data-digit="2">2</button>
-      <button type="button" data-digit="3">3</button>
-      <button type="button" data-digit="4">4</button>
-      <button type="button" data-digit="5">5</button>
-      <button type="button" data-digit="6">6</button>
-      <button type="button" data-digit="7">7</button>
-      <button type="button" data-digit="8">8</button>
-      <button type="button" data-digit="9">9</button>
-      <span></span>
-      <button type="button" data-digit="0">0</button>
-      <button type="button" class="numpad__erase" data-erase aria-label="Delete last digit"><svg aria-hidden="true"><use href="/static/icons.svg#delete"/></svg></button>
-    </div>
-    <p class="passcode__foot" id="passcode-foot"></p>
-  </div>
-
-  <!-- The codes. -->
-  <div class="screen" id="screen-codes" hidden>
-    <header class="r-topbar auth-topbar">
-      <a class="r-brand" href="/"><svg aria-hidden="true"><use href="/static/icons.svg#key-round"/></svg>roturAuth</a>
-      <div class="r-topbar__actions">
-        <button class="r-btn r-btn--primary r-btn--sm add-button" id="add-button" type="button" aria-label="Add code"><svg aria-hidden="true"><use href="/static/icons.svg#plus"/></svg><span>Add code</span></button>
-        <div class="account">
-          <button class="account__button" id="account-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="account-menu" aria-label="Account">
-            <img class="r-avatar r-avatar--sm" src="https://avatars.rotur.dev/{{ username }}" alt="">
-            <svg aria-hidden="true"><use href="/static/icons.svg#chevron-down"/></svg>
-          </button>
-          <div class="r-menu account__menu" id="account-menu" role="menu" hidden>
-            <p class="account__who">Signed in as <strong>{{ username }}</strong></p>
-            <button class="r-menu__item" role="menuitem" type="button" id="open-settings"><svg aria-hidden="true"><use href="/static/icons.svg#settings"/></svg>Settings</button>
-            <button class="r-menu__item" role="menuitem" type="button" id="lock"><svg aria-hidden="true"><use href="/static/icons.svg#lock"/></svg>Lock</button>
-            <div class="r-menu__sep" role="separator"></div>
-            <button class="r-menu__item" role="menuitem" type="button" id="sign-out"><svg aria-hidden="true"><use href="/static/icons.svg#log-out"/></svg>Sign out</button>
-          </div>
+      <div class="centre" id="codes-error" hidden>
+        <div class="r-empty">
+          <div class="r-empty__icon"><svg aria-hidden="true"><use id="error-icon" href="/static/icons.svg#circle-alert"/></svg></div>
+          <h1 class="r-empty__title" id="error-title"></h1>
+          <p class="r-empty__text" id="error-text"></p>
+          <button class="r-btn r-btn--primary" id="error-action" type="button"></button>
         </div>
       </div>
-    </header>
 
-    <main class="codes">
-      <div class="r-alert offline-note" id="offline-note" role="status" hidden>
-        <svg aria-hidden="true"><use href="/static/icons.svg#wifi-off"/></svg>
-        <div class="r-alert__body">You're offline. Your codes still work; adding or changing them waits until you reconnect.</div>
+      <div class="centre passcode" id="codes-passcode" hidden>
+        <h1 class="r-display r-display--sm" id="passcode-title" tabindex="-1"></h1>
+        <p class="passcode__hint" id="passcode-hint"></p>
+        <div class="passcode__dots" id="passcode-dots" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        <p class="passcode__message" id="passcode-message" role="alert"></p>
+        <div class="numpad" id="numpad" role="group" aria-label="Passcode keypad">
+          <button type="button" data-digit="1">1</button><button type="button" data-digit="2">2</button><button type="button" data-digit="3">3</button><button type="button" data-digit="4">4</button><button type="button" data-digit="5">5</button><button type="button" data-digit="6">6</button><button type="button" data-digit="7">7</button><button type="button" data-digit="8">8</button><button type="button" data-digit="9">9</button><span></span><button type="button" data-digit="0">0</button><button type="button" class="numpad__erase" data-erase aria-label="Delete last digit"><svg aria-hidden="true"><use href="/static/icons.svg#delete"/></svg></button>
+        </div>
+        <button class="r-link-btn passcode__foot" id="passcode-foot" type="button"></button>
       </div>
 
-      <div class="codes__head">
-        <h1 class="r-display r-display--md">Codes</h1>
-        <p class="r-meta" id="code-count"></p>
+      <div id="codes-open" hidden>
+        <div class="codes__head">
+          <h1 class="r-display r-display--md">Codes</h1>
+          <div class="codes__actions">
+            <button class="r-icon-btn" id="lock" type="button" aria-label="Lock" title="Lock"><svg aria-hidden="true"><use href="/static/icons.svg#lock"/></svg></button>
+            <button class="r-btn r-btn--primary" id="add-button" type="button"><svg aria-hidden="true"><use href="/static/icons.svg#plus"/></svg>Add code</button>
+          </div>
+        </div>
+        <p class="r-hint offline" id="offline-note" role="status" hidden>You're offline. Codes still work, but you can't add or change them.</p>
+        <div class="r-input-wrap codes__search" id="search-wrap" hidden>
+          <svg aria-hidden="true"><use href="/static/icons.svg#search"/></svg><input class="r-input-bare" id="search" type="search" placeholder="Search" aria-label="Search your codes" autocomplete="off">
+        </div>
+        <ul class="tiles" id="code-list"></ul>
+        <div class="r-empty" id="codes-empty" hidden>
+          <p class="r-empty__title" id="empty-title"></p>
+          <p class="r-empty__text" id="empty-text"></p>
+          <button class="r-btn r-btn--primary" id="empty-action" type="button"></button>
+        </div>
+      </div>
+    </section>
+
+    <section class="view" id="view-approve" aria-labelledby="approve-title" hidden>
+      <form class="centre approve" id="approve-form" action="https://rotur.dev/auth" method="get" target="_blank" rel="noopener">
+        <h1 class="r-display r-display--sm" id="approve-title">Sign in a device</h1>
+        <label class="approve__label" for="approve-code">Type the code it's showing.</label>
+        <div class="boxes" id="boxes">
+          <input id="approve-code" name="link_code" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" pattern="[0-9A-F]{6}" required data-1p-ignore data-lpignore="true">
+          <b></b><b></b><b></b><b></b><b></b><b></b>
+        </div>
+        <div class="approve__actions">
+          <button class="r-btn r-btn--primary r-btn--lg" id="approve-submit" type="submit" disabled>Continue</button>
+          <button class="r-btn r-btn--secondary r-btn--lg" id="approve-scan" type="button"><svg aria-hidden="true"><use href="/static/icons.svg#scan-line"/></svg>Scan it</button>
+        </div>
+        <p class="r-hint approve__hint">Only use a code from a device in front of you. If someone sent you one, they're trying to get into your account.</p>
+      </form>
+    </section>
+
+    <section class="view view--account" id="view-account" aria-labelledby="account-name" hidden>
+      <header class="who">
+        <img class="r-avatar r-avatar--lg" src="https://avatars.rotur.dev/{{ username }}" alt="">
+        <h1 class="r-display r-display--sm" id="account-name">{{ username }}</h1>
+      </header>
+
+      <h2 class="r-heading group">Your Rotur account</h2>
+      <div class="r-list r-list--divided">
+        <a class="r-row" href="https://rotur.dev/account/security" target="_blank" rel="noopener">
+          <span class="r-row__icon"><svg aria-hidden="true"><use href="/static/icons.svg#key-round"/></svg></span>
+          <span class="r-row__body"><span class="r-row__title">Password and passkeys</span><span class="r-row__sub r-row__sub--wrap">Change your password, add a passkey or set up recovery</span></span>
+          <span class="r-row__meta"><svg aria-hidden="true"><use href="/static/icons.svg#external-link"/></svg></span>
+        </a>
+        <a class="r-row" href="https://rotur.dev/account/security/devices" target="_blank" rel="noopener">
+          <span class="r-row__icon"><svg aria-hidden="true"><use href="/static/icons.svg#smartphone"/></svg></span>
+          <span class="r-row__body"><span class="r-row__title">Devices</span><span class="r-row__sub r-row__sub--wrap">See where you’re signed in and sign out the rest</span></span>
+          <span class="r-row__meta"><svg aria-hidden="true"><use href="/static/icons.svg#external-link"/></svg></span>
+        </a>
+        <a class="r-row" href="https://rotur.dev/account/apps" target="_blank" rel="noopener">
+          <span class="r-row__icon"><svg aria-hidden="true"><use href="/static/icons.svg#layout-grid"/></svg></span>
+          <span class="r-row__body"><span class="r-row__title">Connected apps</span><span class="r-row__sub r-row__sub--wrap">Apps that can use your account</span></span>
+          <span class="r-row__meta"><svg aria-hidden="true"><use href="/static/icons.svg#external-link"/></svg></span>
+        </a>
       </div>
 
-      <div class="r-input-wrap codes__search" id="search-wrap" hidden>
-        <svg aria-hidden="true"><use href="/static/icons.svg#search"/></svg>
-        <input class="r-input-bare" id="search" type="search" placeholder="Search" aria-label="Search your codes" autocomplete="off">
+      <h2 class="r-heading group">roturAuth</h2>
+      <div class="r-list r-list--divided">
+        <button class="r-row" type="button" id="change-passcode">
+          <span class="r-row__icon"><svg aria-hidden="true"><use href="/static/icons.svg#lock"/></svg></span>
+          <span class="r-row__body"><span class="r-row__title">Change passcode</span></span>
+        </button>
+        <button class="r-row" type="button" id="import">
+          <span class="r-row__icon"><svg aria-hidden="true"><use href="/static/icons.svg#download"/></svg></span>
+          <span class="r-row__body"><span class="r-row__title">Import codes</span><span class="r-row__sub r-row__sub--wrap">From an Aegis, 2FAS or roturAuth file. For Google Authenticator, scan its export code with Add code</span></span>
+        </button>
+        <button class="r-row" type="button" id="backup">
+          <span class="r-row__icon"><svg aria-hidden="true"><use href="/static/icons.svg#upload"/></svg></span>
+          <span class="r-row__body"><span class="r-row__title">Export codes</span><span class="r-row__sub r-row__sub--wrap">The file isn’t encrypted, so keep it somewhere safe</span></span>
+        </button>
+        <div class="r-row">
+          <span class="r-row__icon"><svg aria-hidden="true"><use href="/static/icons.svg#palette"/></svg></span>
+          <span class="r-row__body"><span class="r-row__title" id="colour-label">Colour</span></span>
+          <div class="r-swatches r-swatches--sm" id="swatches" role="radiogroup" aria-labelledby="colour-label"></div>
+        </div>
+        <button class="r-row" type="button" id="sign-out">
+          <span class="r-row__icon"><svg aria-hidden="true"><use href="/static/icons.svg#log-out"/></svg></span>
+          <span class="r-row__body"><span class="r-row__title">Sign out</span></span>
+        </button>
       </div>
-
-      <ul class="r-list r-list--divided code-list" id="code-list"></ul>
-
-      <div class="r-empty" id="codes-state" hidden>
-        <div class="r-empty__icon"><svg aria-hidden="true"><use id="codes-state-icon" href="/static/icons.svg#key-round"/></svg></div>
-        <p class="r-empty__title" id="codes-state-title"></p>
-        <p class="r-empty__text" id="codes-state-text"></p>
-        <button class="r-btn r-btn--primary" id="codes-state-action" type="button" hidden></button>
-      </div>
-    </main>
-  </div>
+      <input type="file" id="import-file" accept="application/json,text/plain,.json,.txt,.2fas" hidden>
+    </section>
+  </main>
 
   <ul class="r-menu code-menu" id="code-menu" role="menu" hidden>
-    <li role="none"><button class="r-menu__item" role="menuitem" type="button" id="menu-copy"><svg aria-hidden="true"><use href="/static/icons.svg#copy"/></svg>Copy code</button></li>
+    <li role="none"><button class="r-menu__item" role="menuitem" type="button" id="menu-recovery"><svg aria-hidden="true"><use href="/static/icons.svg#life-buoy"/></svg>Backup codes</button></li>
     <li role="none"><button class="r-menu__item" role="menuitem" type="button" id="menu-edit"><svg aria-hidden="true"><use href="/static/icons.svg#pencil"/></svg>Rename</button></li>
-    <li class="r-menu__sep" role="separator"></li>
     <li role="none"><button class="r-menu__item r-menu__item--danger" role="menuitem" type="button" id="menu-delete"><svg aria-hidden="true"><use href="/static/icons.svg#trash-2"/></svg>Delete</button></li>
   </ul>
 
-  <div class="r-backdrop" id="add-dialog" hidden>
-    <div class="r-modal add" role="dialog" aria-modal="true" aria-labelledby="add-title">
-      <div class="r-modal__header">
-        <h2 class="r-heading" id="add-title">Add a code</h2>
-        <button class="r-icon-btn r-icon-btn--sm" type="button" data-close aria-label="Close"><svg aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button>
-      </div>
-      <div class="r-modal__body">
-        <div class="add__ways" role="tablist" aria-label="How to add it">
-          <button class="add__way" role="tab" type="button" id="way-scan" aria-controls="panel-scan" aria-selected="true"><svg aria-hidden="true"><use href="/static/icons.svg#scan-line"/></svg>Scan</button>
-          <button class="add__way" role="tab" type="button" id="way-image" aria-controls="panel-image" aria-selected="false"><svg aria-hidden="true"><use href="/static/icons.svg#image"/></svg>Image</button>
-          <button class="add__way" role="tab" type="button" id="way-key" aria-controls="panel-key" aria-selected="false"><svg aria-hidden="true"><use href="/static/icons.svg#keyboard"/></svg>Enter key</button>
-        </div>
-
-        <div class="add__panel" id="panel-scan" role="tabpanel" aria-labelledby="way-scan">
-          <div class="scanner" id="scanner"></div>
-          <p class="r-hint" id="scan-hint">Point your camera at the QR code the site shows when you turn on two-factor sign-in.</p>
-        </div>
-
-        <div class="add__panel" id="panel-image" role="tabpanel" aria-labelledby="way-image" hidden>
-          <label class="drop" id="drop">
-            <input type="file" id="qr-file" accept="image/*">
-            <svg aria-hidden="true"><use href="/static/icons.svg#upload"/></svg>
-            <strong>Choose a screenshot of the QR code</strong>
-            <span>Or drop it here.</span>
-          </label>
-        </div>
-
-        <form class="add__panel key-form" id="panel-key" role="tabpanel" aria-labelledby="way-key" novalidate hidden>
-          <div class="r-field">
-            <label class="r-label" for="key-issuer">Service</label>
-            <input class="r-input" id="key-issuer" placeholder="GitHub" autocomplete="off" maxlength="80">
-          </div>
-          <div class="r-field">
-            <label class="r-label" for="key-name">Account <span class="r-meta">(optional)</span></label>
-            <input class="r-input" id="key-name" placeholder="you@example.com" autocomplete="off" maxlength="120">
-          </div>
-          <div class="r-field">
-            <label class="r-label" for="key-secret">Setup key</label>
-            <input class="r-input key-form__secret" id="key-secret" placeholder="JBSW Y3DP EHPK 3PXP" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="key-secret-hint">
-            <p class="r-hint" id="key-secret-hint">The letters and numbers shown under the QR code.</p>
-          </div>
-          <details class="key-form__more">
-            <summary>Advanced</summary>
-            <div class="key-form__row">
-              <div class="r-field">
-                <label class="r-label" for="key-digits">Digits</label>
-                <select class="r-select" id="key-digits"><option>6</option><option>8</option></select>
-              </div>
-              <div class="r-field">
-                <label class="r-label" for="key-period">Every</label>
-                <select class="r-select" id="key-period"><option value="30">30 seconds</option><option value="60">60 seconds</option></select>
-              </div>
-              <div class="r-field">
-                <label class="r-label" for="key-algorithm">Algorithm</label>
-                <select class="r-select" id="key-algorithm"><option>SHA-1</option><option>SHA-256</option><option>SHA-512</option></select>
-              </div>
-            </div>
-          </details>
-          <p class="r-error" id="key-error" role="alert" hidden></p>
-          <div class="key-form__actions">
-            <button class="r-btn r-btn--primary" type="submit" id="key-submit">Add code</button>
-          </div>
-        </form>
+  <dialog class="r-modal" id="add-dialog" aria-labelledby="add-title">
+    <div class="r-modal__header"><h2 class="r-heading" id="add-title"></h2><button class="r-icon-btn r-icon-btn--sm" type="button" data-close aria-label="Close"><svg aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button></div>
+    <div class="r-modal__body stack" id="add-scan">
+      <div class="scanner" id="scanner"></div>
+      <p class="r-hint" id="scan-hint" role="status"></p>
+      <div class="add__other">
+        <label class="r-btn r-btn--secondary file"><svg aria-hidden="true"><use href="/static/icons.svg#image"/></svg>Use an image<input type="file" id="qr-file" accept="image/*"></label>
+        <button class="r-btn r-btn--ghost" id="show-key" type="button"><svg aria-hidden="true"><use href="/static/icons.svg#keyboard"/></svg>Type the key</button>
       </div>
     </div>
-  </div>
+    <form class="r-modal__body stack" id="add-key" novalidate hidden>
+      <div class="r-field"><label class="r-label" for="key-issuer">Service</label><input class="r-input" id="key-issuer" placeholder="GitHub" autocomplete="off" maxlength="80"></div>
+      <div class="r-field"><label class="r-label" for="key-name">Account <span class="r-meta">(optional)</span></label><input class="r-input" id="key-name" autocomplete="off" maxlength="120"></div>
+      <div class="r-field"><label class="r-label" for="key-secret">Setup key</label><input class="r-input secret" id="key-secret" autocomplete="off" autocapitalize="characters" spellcheck="false"></div>
+      <details class="more">
+        <summary>More options</summary>
+        <div class="more__row">
+          <div class="r-field"><label class="r-label" for="key-kind">Type</label><select class="r-select" id="key-kind"><option value="">Timed</option><option value="counter">Counter</option><option value="steam">Steam</option></select></div>
+          <div class="r-field"><label class="r-label" for="key-digits">Digits</label><select class="r-select" id="key-digits"><option>6</option><option>7</option><option>8</option></select></div>
+          <div class="r-field"><label class="r-label" for="key-period">Changes every</label><select class="r-select" id="key-period"><option value="30">30 seconds</option><option value="60">60 seconds</option></select></div>
+          <div class="r-field"><label class="r-label" for="key-algorithm">Algorithm</label><select class="r-select" id="key-algorithm"><option>SHA-1</option><option>SHA-256</option><option>SHA-512</option></select></div>
+        </div>
+      </details>
+      <p class="r-error" id="key-error" role="alert" hidden></p>
+      <div class="add__other"><button class="r-btn r-btn--primary" type="submit">Add code</button><button class="r-btn r-btn--ghost" id="show-scan" type="button">Scan instead</button></div>
+    </form>
+  </dialog>
 
-  <div class="r-backdrop" id="edit-dialog" hidden>
-    <form class="r-modal" role="dialog" aria-modal="true" aria-labelledby="edit-title" novalidate>
-      <div class="r-modal__header">
-        <h2 class="r-heading" id="edit-title">Rename</h2>
-        <button class="r-icon-btn r-icon-btn--sm" type="button" data-close aria-label="Close"><svg aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button>
-      </div>
-      <div class="r-modal__body edit">
-        <div class="r-field">
-          <label class="r-label" for="edit-issuer">Service</label>
-          <input class="r-input" id="edit-issuer" autocomplete="off" maxlength="80">
-        </div>
-        <div class="r-field">
-          <label class="r-label" for="edit-name">Account <span class="r-meta">(optional)</span></label>
-          <input class="r-input" id="edit-name" autocomplete="off" maxlength="120">
-        </div>
+  <dialog class="r-modal" id="edit-dialog" aria-labelledby="edit-title">
+    <form id="edit-form" novalidate>
+      <div class="r-modal__header"><h2 class="r-heading" id="edit-title">Rename</h2><button class="r-icon-btn r-icon-btn--sm" type="button" data-close aria-label="Close"><svg aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button></div>
+      <div class="r-modal__body stack">
+        <div class="r-field"><label class="r-label" for="edit-issuer">Service</label><input class="r-input" id="edit-issuer" autocomplete="off" maxlength="80"></div>
+        <div class="r-field"><label class="r-label" for="edit-name">Account <span class="r-meta">(optional)</span></label><input class="r-input" id="edit-name" autocomplete="off" maxlength="120"></div>
         <p class="r-error" id="edit-error" role="alert" hidden></p>
       </div>
-      <div class="r-modal__footer">
-        <button class="r-btn r-btn--ghost" type="button" data-close>Cancel</button>
-        <button class="r-btn r-btn--primary" type="submit" id="edit-submit">Save</button>
-      </div>
+      <div class="r-modal__footer"><button class="r-btn r-btn--primary" type="submit">Save</button></div>
     </form>
-  </div>
+  </dialog>
 
-  <div class="r-backdrop" id="delete-dialog" hidden>
-    <div class="r-modal" role="alertdialog" aria-modal="true" aria-labelledby="delete-title" aria-describedby="delete-text">
-      <div class="r-modal__header">
-        <h2 class="r-heading" id="delete-title"></h2>
-        <button class="r-icon-btn r-icon-btn--sm" type="button" data-close aria-label="Close"><svg aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button>
-      </div>
-      <div class="r-modal__body">
-        <p class="dialog-text" id="delete-text"></p>
-      </div>
-      <div class="r-modal__footer">
-        <button class="r-btn r-btn--ghost" type="button" data-close>Keep it</button>
-        <button class="r-btn r-btn--danger" type="button" id="delete-submit">Delete code</button>
-      </div>
+  <dialog class="r-modal" id="recovery-dialog" aria-labelledby="recovery-title">
+    <div class="r-modal__header"><h2 class="r-heading" id="recovery-title"></h2><button class="r-icon-btn r-icon-btn--sm" type="button" data-close aria-label="Close"><svg aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button></div>
+    <div class="r-modal__body stack" id="recovery-view">
+      <ul class="recovery" id="recovery-list"></ul>
+      <div class="add__other"><button class="r-btn r-btn--ghost" id="recovery-change" type="button"><svg aria-hidden="true"><use href="/static/icons.svg#pencil"/></svg>Edit the list</button></div>
     </div>
-  </div>
-
-  <div class="r-backdrop" id="settings-dialog" hidden>
-    <div class="r-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
-      <div class="r-modal__header">
-        <h2 class="r-heading" id="settings-title">Settings</h2>
-        <button class="r-icon-btn r-icon-btn--sm" type="button" data-close aria-label="Close"><svg aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button>
+    <form class="r-modal__body stack" id="recovery-form" hidden>
+      <div class="r-field">
+        <label class="r-label" for="recovery-text">Paste the codes the site gave you, one on each line</label>
+        <textarea class="r-textarea secret" id="recovery-text" rows="8" spellcheck="false" autocomplete="off"></textarea>
       </div>
-      <div class="r-modal__body settings">
-        <section class="settings__section">
-          <h3 class="r-label" id="colour-label">Colour</h3>
-          <p class="r-hint">Just for you, on this browser.</p>
-          <div class="r-swatches" id="swatches" role="radiogroup" aria-labelledby="colour-label"></div>
-        </section>
-        <section class="settings__section">
-          <h3 class="r-label">Backup</h3>
-          <p class="r-hint">A backup file isn't encrypted: anyone who has it can make your codes. Keep it somewhere only you can open.</p>
-          <div class="settings__actions">
-            <button class="r-btn r-btn--secondary r-btn--sm" type="button" id="backup"><svg aria-hidden="true"><use href="/static/icons.svg#download"/></svg>Download backup</button>
-            <label class="r-btn r-btn--ghost r-btn--sm restore"><svg aria-hidden="true"><use href="/static/icons.svg#upload"/></svg>Restore from backup<input type="file" id="restore-file" accept="application/json,.json"></label>
-          </div>
-        </section>
-        <section class="settings__section">
-          <h3 class="r-label">Account</h3>
-          <div class="r-row settings__account">
-            <img class="r-avatar" src="https://avatars.rotur.dev/{{ username }}" alt="">
-            <div class="r-row__body">
-              <span class="r-row__title">@{{ username }}</span>
-              <span class="r-row__sub">Your codes are kept in your Rotur files, encrypted with your passcode.</span>
-            </div>
-          </div>
-        </section>
-      </div>
-    </div>
-  </div>
+      <p class="r-error" id="recovery-error" role="alert" hidden></p>
+      <div class="add__other"><button class="r-btn r-btn--primary" type="submit">Save</button></div>
+    </form>
+  </dialog>
 
-  <div class="r-toast-region" id="toasts" role="status" aria-live="polite"></div>
+  <dialog class="r-modal" id="delete-dialog" aria-labelledby="delete-title" aria-describedby="delete-text">
+    <div class="r-modal__header"><h2 class="r-heading" id="delete-title"></h2><button class="r-icon-btn r-icon-btn--sm" type="button" data-close aria-label="Close"><svg aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button></div>
+    <div class="r-modal__body"><p class="r-text-muted" id="delete-text"></p></div>
+    <div class="r-modal__footer"><button class="r-btn r-btn--ghost" type="button" data-close>Keep it</button><button class="r-btn r-btn--danger" type="button" id="delete-submit">Delete</button></div>
+  </dialog>
+
+  <dialog class="r-modal" id="reset-dialog" aria-labelledby="reset-title">
+    <form id="reset-form" novalidate>
+      <div class="r-modal__header"><h2 class="r-heading" id="reset-title">Forgot your passcode?</h2><button class="r-icon-btn r-icon-btn--sm" type="button" data-close aria-label="Close"><svg aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button></div>
+      <div class="r-modal__body stack">
+        <p class="r-text-muted" id="reset-text"></p>
+        <div class="r-field"><label class="r-label" for="reset-name">Type your username to delete them and start again</label><input class="r-input" id="reset-name" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
+        <p class="r-error" id="reset-error" role="alert" hidden></p>
+      </div>
+      <div class="r-modal__footer"><button class="r-btn r-btn--danger" type="submit">Delete codes and start again</button></div>
+    </form>
+  </dialog>
+
+  <div class="r-toast-region" id="toasts" role="status" aria-live="polite" popover="manual"></div>
 
   <script src="/static/vendor/html5-qrcode-2.3.8.min.js" defer></script>
-  <script src="/static/scripts/totp.js"></script>
-  <script src="/static/scripts/app.js"></script>
+  <script type="module" src="/static/scripts/app.js"></script>
 </body>
 </html>

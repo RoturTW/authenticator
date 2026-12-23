@@ -60,9 +60,9 @@ function handleReturn() {
   sessionStorage.removeItem(pending);
 
   if (!state || answer.get('state') !== state) {
-    showError("That sign-in didn't start on this page, so it was ignored. Sign in again.");
+    showError("That sign-in didn't start here. Try again.");
   } else if (answer.get('rotur_error') === 'access_denied') {
-    $('sign-in-note').textContent = 'You cancelled signing in. Your codes stay as they are.';
+    $('sign-in-note').textContent = 'You cancelled signing in.';
   } else if (answer.has('rotur_error')) {
     showError('Rotur couldn’t finish signing you in. Try again.');
   } else {

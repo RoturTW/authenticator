@@ -37,3 +37,21 @@ forgetUsername("token5")
 testing.equal(cachedUsername("token5"), "")
 
 testing.equal(vaultPath("Mist"), "origin/(c) users/mist/application data/authenticator@rotur/data.json")
+
+// Saves are refused when they come from an old passcode or an old copy of the entry.
+object vaultData = { verifier: "v1", entries: [{ id: "a", nonce: "n1", ciphertext: "c1" }, { id: "b", nonce: "n2", ciphertext: "c2" }] }
+testing.equal(saveProblem(vaultData, { id: "new" }, "v1"), "")
+testing.equal(saveProblem(vaultData, { id: "a", from: "n1" }, "v1"), "")
+testing.equal(saveProblem(vaultData, { id: "a", from: "n0" }, "v1"), entryMoved)
+testing.equal(saveProblem(vaultData, { id: "a" }, "v1"), entryMoved)
+testing.equal(saveProblem(vaultData, { id: "gone", from: "n9" }, "v1"), entryMoved)
+testing.equal(saveProblem(vaultData, { id: "new" }, "v0"), passcodeMoved)
+testing.equal(saveProblem(vaultData, { id: "new" }, ""), passcodeMoved)
+
+// A new passcode must bring back every entry, each once, or some would be lost.
+testing.equal(rekeyProblem(vaultData, [{ id: "a", from: "n1" }, { id: "b", from: "n2" }], "v1"), "")
+testing.equal(rekeyProblem(vaultData, [{ id: "a", from: "n1" }], "v1"), entryMoved)
+testing.equal(rekeyProblem(vaultData, [{ id: "a", from: "n1" }, { id: "a", from: "n1" }], "v1"), entryMoved)
+testing.equal(rekeyProblem(vaultData, [{ id: "a", from: "n1" }, { id: "b", from: "n0" }], "v1"), entryMoved)
+testing.equal(rekeyProblem({ verifier: "v1", entries: [] }, [], "v0"), passcodeMoved)
+testing.assert(isStale(entryMoved) and isStale(passcodeMoved) and !isStale("Set a passcode first."))

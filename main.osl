@@ -26,6 +26,8 @@ api.get("/vault", requireToken, handleGetVault)
 api.post("/setup", requireToken, handleSetup)
 api.post("/entry", requireToken, handleSaveEntry)
 api.post("/entries", requireToken, handleImportEntries)
+api.post("/passcode", requireToken, handlePasscode)
+api.post("/reset", requireToken, handleReset)
 api.delete("/entry", requireToken, handleDeleteEntry)
 
 r.run(":5619")

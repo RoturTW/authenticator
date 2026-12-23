@@ -7,6 +7,14 @@
   "background_color": "#000000",
   "theme_color": "#000000",
   "orientation": "portrait",
+  "description": "Two-factor codes, encrypted with your passcode.",
+  "shortcuts": [
+    {
+      "name": "Sign in a device",
+      "short_name": "Sign in",
+      "url": "/#approve"
+    }
+  ],
   "icons": [
     {
       "src": "/static/icons/icon-192.png",

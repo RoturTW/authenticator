@@ -352,7 +352,8 @@ a.r-row, button.r-row { transition: background-color var(--r-duration) var(--r-e
   align-items: center;
   gap: var(--r-space-4);
   min-height: var(--r-topbar-height);
-  padding: 0 var(--r-space-6);
+  /* The account menu ends 16px from the edge in every app. */
+  padding: 0 var(--r-space-4) 0 var(--r-space-6);
   border-bottom: 1px solid var(--r-line-soft);
   background: var(--r-bg);
 }
@@ -773,9 +774,11 @@ r-colour-picker { display: block; }
 
 /* ---------- App sign-in screen ---------- */
 
-.r-signin { display: flex; flex-direction: column; min-height: 100dvh; padding: 0 clamp(20px, 6vw, 96px); background: var(--r-bg); }
+.r-signin { position: relative; display: flex; flex-direction: column; min-height: 100dvh; padding: 0 clamp(20px, 6vw, 96px); background: var(--r-bg); }
 .r-signin__header, .r-signin__footer { display: flex; align-items: center; justify-content: space-between; gap: var(--r-space-5); width: 100%; max-width: 1120px; margin: 0 auto; }
 .r-signin__header { min-height: 96px; }
+/* In the corner it has once you're signed in. */
+.r-signin__header > rotur-account { position: absolute; top: 14px; right: 16px; }
 .r-signin__main { display: flex; flex: 1; flex-direction: column; justify-content: center; width: 100%; max-width: 1120px; margin: 0 auto; padding: var(--r-space-12) 0 var(--r-space-16); }
 .r-signin__main--split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 400px); align-content: center; align-items: center; gap: var(--r-space-12); }
 .r-signin__art { height: 300px; }
@@ -785,8 +788,8 @@ r-colour-picker { display: block; }
 .r-signin__note { margin: var(--r-space-4) 0 0; color: var(--r-text-faint); font-size: var(--r-text-xs); }
 .r-signin__error { margin: var(--r-space-4) 0 0; color: var(--r-danger); font-size: var(--r-text-sm); }
 .r-signin__footer { padding: var(--r-space-6) 0; color: var(--r-text-faint); font-size: var(--r-text-sm); }
-.r-signin__footer a, .r-signin__header a:not(.r-brand):not(.r-btn) { color: var(--r-text-muted); text-decoration: none; }
-@media (hover: hover) { .r-signin__footer a:hover, .r-signin__header a:not(.r-brand):not(.r-btn):hover { color: var(--r-text); } }
+.r-signin__footer a, .r-signin__header a:not(.r-brand):not(.r-btn):not(.r-account *) { color: var(--r-text-muted); text-decoration: none; }
+@media (hover: hover) { .r-signin__footer a:hover, .r-signin__header a:not(.r-brand):not(.r-btn):not(.r-account *):hover { color: var(--r-text); } }
 
 /* ---------- Small screens ---------- */
 
@@ -802,6 +805,7 @@ r-colour-picker { display: block; }
   .r-toast { max-width: none; }
   .r-spotlight__footer { display: none; }
   .r-signin__header { min-height: 80px; }
+  .r-signin__header > rotur-account { right: 12px; }
   .r-signin__actions .r-btn { flex: 1 1 100%; }
   .r-signin__main--split { grid-template-columns: minmax(0, 1fr); gap: var(--r-space-8); }
   .r-signin__art { height: 190px; }

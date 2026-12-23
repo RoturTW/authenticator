@@ -1,85 +1,49 @@
+import { cleanSecret, cleanSignInCode, generate, isSecret, periodOf, readExport, readLink, readRecovery, secondsLeft } from './otp.js';
+import { isOffline, vault } from './vault.js';
+
 const $ = (id) => document.getElementById(id);
-const icon = (name) => `<svg aria-hidden="true"><use href="/static/icons.svg#${name}"/></svg>`;
+const ICONS = new URL('../icons.svg', import.meta.url).pathname;
+const icon = (name) => `<svg aria-hidden="true"><use href="${ICONS}#${name}"/></svg>`;
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-const state = {
-  username: document.documentElement.dataset.user || '',
-  vault: null,
-  // The AES key lives only here, so a reload or Lock asks for the passcode again.
-  key: null,
-  // { id, encrypted: { id, nonce, ciphertext }, code: { issuer, name, secret, digits, algorithm, period } | null }
-  codes: [],
-  query: '',
-  fresh: null,
-  menuFor: null,
-};
+function make(tag, className, text) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text !== undefined) el.textContent = text;
+  if (tag === 'button') el.type = 'button';
+  return el;
+}
 
-class ApiError extends Error {
-  constructor(message, status) {
-    super(message);
-    this.status = status;
+/* ---------- Views ---------- */
+
+const VIEWS = { codes: 'Codes', approve: 'Sign in a device', account: 'Account' };
+
+function showView() {
+  const name = location.hash.slice(1) in VIEWS ? location.hash.slice(1) : 'codes';
+  closeMenu();
+  for (const view of Object.keys(VIEWS)) $(`view-${view}`).hidden = view !== name;
+  for (const link of $('tabs').children) {
+    if (link.dataset.view === name) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
   }
+  document.title = name === 'codes' ? 'roturAuth' : `${VIEWS[name]} · roturAuth`;
+  if (name === 'approve' && matchMedia('(pointer: fine)').matches) $('approve-code').focus();
+  // Once the new one is being saved it carries on.
+  if (name !== 'codes' && passcode.changing && (!passcode.busy || passcode.mode === 'current')) cancelChange();
+  window.scrollTo(0, 0);
 }
 
-async function api(path, options = {}) {
-  let res;
-  try {
-    res = await fetch(path, { credentials: 'same-origin', ...options });
-  } catch {
-    throw new ApiError(navigator.onLine ? "Couldn't reach roturAuth. Try again in a moment." : "You're offline. Reconnect and try again.", 0);
-  }
-  const data = await res.json().catch(() => null);
-  if (!res.ok) throw new ApiError(data?.error || `Something went wrong on our side (${res.status}). Try again.`, res.status);
-  return data;
-}
-
-function postJSON(path, body) {
-  return api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-}
-
-function show(screen) {
-  for (const id of ['screen-loading', 'screen-error', 'screen-passcode', 'screen-codes']) $(id).hidden = id !== screen;
-}
-
-/* ---------- Crypto ---------- */
-
-const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-const unhex = (text) => new Uint8Array(text.match(/../g).map((h) => parseInt(h, 16)));
-
-// The vault's format: PBKDF2-SHA-256 of the passcode is the AES-GCM key, and the SHA-256 of
-// that key is stored as the verifier, so a wrong passcode is caught before decrypting.
-async function deriveKey(passcode, saltHex, iterations) {
-  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(passcode), 'PBKDF2', false, ['deriveBits']);
-  const bits = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: unhex(saltHex), iterations, hash: 'SHA-256' }, base, 256));
-  const verifier = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', bits)));
-  const key = await crypto.subtle.importKey('raw', bits, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
-  bits.fill(0);
-  return { key, verifier };
-}
-
-async function encrypt(id, code) {
-  const nonce = crypto.getRandomValues(new Uint8Array(12));
-  const data = new TextEncoder().encode(JSON.stringify(code));
-  const sealed = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, state.key, data);
-  return { id, nonce: hex(nonce), ciphertext: hex(new Uint8Array(sealed)) };
-}
-
-async function decrypt(entry) {
-  try {
-    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unhex(entry.nonce) }, state.key, unhex(entry.ciphertext));
-    return JSON.parse(new TextDecoder().decode(plain));
-  } catch {
-    return null;
-  }
+function showCodes(part) {
+  for (const id of ['codes-loading', 'codes-error', 'codes-passcode', 'codes-open']) $(id).hidden = id !== part;
 }
 
 /* ---------- Opening ---------- */
 
-async function open() {
-  show('screen-loading');
+async function start() {
+  showCodes('codes-loading');
   try {
-    state.vault = await api('/api/vault');
-    if (state.vault.username) state.username = state.vault.username;
-    startPasscode(state.vault.setup ? 'unlock' : 'choose');
+    await vault.load();
+    ask(vault.lock ? 'unlock' : 'choose');
   } catch (error) {
     showOpenError(error);
   }
@@ -87,138 +51,12 @@ async function open() {
 
 function showOpenError(error) {
   const refused = error.status === 401;
-  const offline = error.status === 0 && !navigator.onLine;
-  $('error-icon').setAttribute('href', `/static/icons.svg#${offline ? 'wifi-off' : 'circle-alert'}`);
+  $('error-icon').setAttribute('href', `${ICONS}#${isOffline(error) ? 'wifi-off' : 'circle-alert'}`);
   $('error-title').textContent = refused ? 'Sign in again' : "Couldn't open your codes";
-  $('error-text').textContent = refused
-    ? "Rotur didn't let roturAuth open your files. Your codes are still there."
-    : `${error.message} Your codes are still there.`;
+  $('error-text').textContent = refused ? 'Your sign-in ran out. Your codes are still there.' : `${error.message} Your codes are still there.`;
   $('error-action').textContent = refused ? 'Sign in again' : 'Try again';
-  $('error-action').onclick = refused ? signOut : open;
-  show('screen-error');
-  $('error-action').focus();
-}
-
-/* ---------- Passcode ---------- */
-
-const passcode = { mode: 'unlock', digits: '', first: '', busy: false };
-
-const passcodeCopy = {
-  choose: { title: 'Choose a passcode', hint: 'Six digits. Your codes are encrypted with it before they’re saved, so it can’t be reset. Pick one you’ll remember.' },
-  confirm: { title: 'Enter it again', hint: 'To be sure it’s the one you meant.' },
-  unlock: { title: 'Enter your passcode', hint: '' },
-};
-
-function startPasscode(mode, message = '') {
-  passcode.mode = mode;
-  passcode.digits = '';
-  $('passcode-title').textContent = passcodeCopy[mode].title;
-  $('passcode-hint').textContent = mode === 'unlock' ? `@${state.username}` : passcodeCopy[mode].hint;
-  $('passcode-message').textContent = message;
-  const foot = $('passcode-foot');
-  foot.innerHTML = '';
-  if (mode === 'confirm') {
-    foot.append(linkButton('Start again', () => startPasscode('choose')));
-  } else {
-    foot.append('Not you? ', linkButton('Sign out', signOut));
-  }
-  renderDots();
-  show('screen-passcode');
-}
-
-function linkButton(label, run) {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'r-link-btn';
-  button.textContent = label;
-  button.addEventListener('click', run);
-  return button;
-}
-
-function renderDots(error = false) {
-  const dots = $('passcode-dots');
-  dots.classList.toggle('is-error', error);
-  [...dots.children].forEach((dot, i) => dot.classList.toggle('is-filled', i < passcode.digits.length));
-}
-
-function press(key) {
-  if (passcode.busy || $('screen-passcode').hidden) return;
-  if (key === 'erase') {
-    passcode.digits = passcode.digits.slice(0, -1);
-  } else if (passcode.digits.length < 6) {
-    passcode.digits += key;
-    $('passcode-message').textContent = '';
-  }
-  renderDots();
-  if (passcode.digits.length === 6) submitPasscode();
-}
-
-async function submitPasscode() {
-  const digits = passcode.digits;
-  if (passcode.mode === 'choose') {
-    passcode.first = digits;
-    startPasscode('confirm');
-    return;
-  }
-  if (passcode.mode === 'confirm' && digits !== passcode.first) {
-    passcode.first = '';
-    shake();
-    startPasscode('choose', 'Those didn’t match. Choose your passcode again.');
-    return;
-  }
-
-  passcode.busy = true;
-  $('passcode-message').textContent = passcode.mode === 'unlock' ? 'Unlocking…' : 'Setting up…';
-  try {
-    if (passcode.mode === 'confirm') {
-      const salt = hex(crypto.getRandomValues(new Uint8Array(32)));
-      const iterations = 100000;
-      const { key, verifier } = await deriveKey(digits, salt, iterations);
-      await postJSON('/api/setup', { salt, verifier, iterations });
-      state.vault = { setup: true, salt, verifier, iterations, entries: [] };
-      state.key = key;
-    } else {
-      const { key, verifier } = await deriveKey(digits, state.vault.salt, state.vault.iterations || 100000);
-      if (verifier !== state.vault.verifier) {
-        passcode.digits = '';
-        shake();
-        $('passcode-message').textContent = 'That’s not your passcode. Try again.';
-        return;
-      }
-      state.key = key;
-    }
-    passcode.first = '';
-    await unlocked();
-  } catch (error) {
-    passcode.digits = '';
-    renderDots();
-    $('passcode-message').textContent = error.message;
-  } finally {
-    passcode.busy = false;
-  }
-}
-
-function shake() {
-  renderDots(true);
-  setTimeout(() => renderDots(), 450);
-}
-
-async function unlocked() {
-  state.codes = await Promise.all((state.vault.entries || []).map(async (entry) => ({ id: entry.id, encrypted: entry, code: await decrypt(entry) })));
-  show('screen-codes');
-  render();
-  tick();
-}
-
-function lock() {
-  closeMenus();
-  for (const id of dialogs) if (!$(id).hidden) closeDialog(id);
-  stopScanner();
-  state.vault.entries = state.codes.map((c) => c.encrypted);
-  state.key = null;
-  state.codes = [];
-  $('code-list').replaceChildren();
-  startPasscode('unlock');
+  $('error-action').onclick = refused ? signOut : start;
+  showCodes('codes-error');
 }
 
 async function signOut() {
@@ -226,667 +64,919 @@ async function signOut() {
   location.replace('/?reason=signed-out');
 }
 
+/* ---------- Passcode ---------- */
+
+/* mode: unlock; choose then confirm for a new one; current first when changing it. */
+const passcode = { mode: '', digits: '', first: '', changing: false, busy: false };
+
+const ASK = {
+  unlock: { title: 'Enter your passcode', foot: 'Forgot it?' },
+  choose: { title: 'Choose a passcode', hint: 'It encrypts your codes, so nobody can reset it for you.', foot: '' },
+  confirm: { title: 'Enter it again', foot: 'Start again' },
+  current: { title: 'Enter your current passcode', foot: 'Cancel' },
+};
+
+function ask(mode, message = '') {
+  const copy = ASK[mode];
+  passcode.mode = mode;
+  passcode.digits = '';
+  $('passcode-title').textContent = passcode.changing && mode === 'choose' ? 'Choose a new passcode' : copy.title;
+  $('passcode-hint').textContent = copy.hint || '';
+  $('passcode-message').textContent = message;
+  $('passcode-foot').textContent = passcode.changing ? 'Cancel' : copy.foot;
+  $('passcode-foot').hidden = !$('passcode-foot').textContent;
+  paintDots();
+  showCodes('codes-passcode');
+  // So a screen reader says which step this is.
+  if (!$('view-codes').hidden) $('passcode-title').focus();
+}
+
+function footPressed() {
+  if (passcode.busy) return;
+  if (passcode.changing) cancelChange();
+  else if (passcode.mode === 'confirm') ask('choose');
+  else openReset();
+}
+
+function changePasscode() {
+  if (!needOpen('change your passcode')) return;
+  passcode.changing = true;
+  ask('current');
+  location.hash = 'codes';
+}
+
+function cancelChange() {
+  Object.assign(passcode, { changing: false, mode: '', digits: '', first: '' });
+  showCodes('codes-open');
+}
+
+function paintDots(wrong = false) {
+  const dots = $('passcode-dots');
+  dots.classList.toggle('is-wrong', wrong);
+  [...dots.children].forEach((dot, i) => dot.classList.toggle('is-filled', i < passcode.digits.length));
+}
+
+function shake() {
+  paintDots(true);
+  setTimeout(() => paintDots(), 450);
+}
+
+function press(key) {
+  if (passcode.busy || $('codes-passcode').hidden || $('view-codes').hidden) return;
+  if (key === 'erase') passcode.digits = passcode.digits.slice(0, -1);
+  else if (passcode.digits.length < 6) {
+    passcode.digits += key;
+    $('passcode-message').textContent = '';
+  }
+  paintDots();
+  say(`${passcode.digits.length} of 6`);
+  if (passcode.digits.length === 6) submitPasscode();
+}
+
+async function submitPasscode() {
+  const { mode, digits, changing } = passcode;
+  if (mode === 'choose') {
+    passcode.first = digits;
+    ask('confirm');
+    return;
+  }
+  if (mode === 'confirm' && digits !== passcode.first) {
+    ask('choose', "Those didn't match. Choose it again.");
+    shake();
+    return;
+  }
+  // False once this step was left while its answer was on the way.
+  const here = () => passcode.mode === mode && passcode.changing === changing;
+  passcode.busy = true;
+  $('codes-passcode').classList.add('is-busy');
+  try {
+    if (mode === 'confirm') {
+      if (changing) await inTurn(() => vault.changePasscode(digits));
+      else await vault.create(digits);
+      passcode.first = '';
+      passcode.changing = false;
+      opened();
+      if (changing) toast('Passcode changed');
+    } else if (mode === 'current') {
+      const right = await vault.matches(digits);
+      if (!here()) return;
+      if (right) ask('choose');
+      else wrong();
+    } else if (await unlock(digits)) {
+      opened();
+    } else if (!vault.lock) {
+      ask('choose', 'Your codes were cleared on another device.');
+    } else {
+      wrong();
+    }
+  } catch (error) {
+    if (error.status === 409 && changing) {
+      passcode.changing = false;
+      await catchUp(error);
+    } else {
+      passcode.digits = '';
+      paintDots();
+      $('passcode-message').textContent = error.message;
+      // The two new entries matched; saving them is what failed.
+      if (mode === 'confirm' && !changing && error.status === 400) await start();
+    }
+  } finally {
+    passcode.busy = false;
+    $('codes-passcode').classList.remove('is-busy');
+  }
+}
+
+/* Tries what's loaded, then what's saved now in case the passcode was changed on another device. */
+async function unlock(digits) {
+  if (await vault.open(digits)) return true;
+  const before = vault.lock.verifier;
+  await vault.load().catch(() => {});
+  return vault.lock && vault.lock.verifier !== before ? vault.open(digits) : false;
+}
+
+function wrong() {
+  passcode.digits = '';
+  shake();
+  $('passcode-message').textContent = "That's not it. Try again.";
+}
+
+function opened() {
+  passcode.mode = '';
+  passcode.digits = '';
+  showCodes('codes-open');
+  render();
+  tick();
+  // It may have been locked a long time, with changes made on another device since.
+  if (Date.now() - vault.loadedAt > 5000) reread();
+  if (waiting) addWaiting();
+}
+
+function lock() {
+  closeMenu();
+  for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
+  vault.close();
+  hideToast();
+  $('search').value = '';
+  $('code-list').replaceChildren();
+  ask('unlock');
+}
+
+/* false when locked, after saying so. */
+function needOpen(what) {
+  if (vault.key) return true;
+  location.hash = 'codes';
+  toast(`Unlock your codes to ${what}`);
+  return false;
+}
+
+function openReset() {
+  const count = vault.sealed.length;
+  $('reset-text').textContent = `Your codes are encrypted with it, so nobody can get it back, not even Rotur. The only way on is to delete ${count ? `the ${plural(count, 'code')}` : 'the codes'} saved here.`;
+  $('reset-form').reset();
+  $('reset-error').hidden = true;
+  $('reset-dialog').showModal();
+}
+
+/* ---------- Staying up to date ---------- */
+
+/* A save was refused because another device got there first: show what's there now. */
+async function catchUp(error) {
+  let fresh;
+  try {
+    fresh = await vault.refresh();
+  } catch (failed) {
+    vault.close();
+    showOpenError(failed);
+    return;
+  }
+  if (fresh === null) return;
+  if (!fresh) return moved();
+  showCodes('codes-open');
+  render();
+  toast(error.message, { danger: true });
+}
+
+/* The passcode was changed, or everything cleared, on another device. */
+function moved() {
+  for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
+  $('code-list').replaceChildren();
+  passcode.changing = false;
+  if (vault.lock) ask('unlock', 'Your passcode was changed on another device. Enter the new one.');
+  else ask('choose', 'Your codes were cleared on another device.');
+}
+
+/* Shows what other devices have saved. Quiet when it can't: what's here still works. */
+function reread() {
+  return change(async () => {
+    const fresh = await vault.refresh();
+    if (fresh) render();
+    else if (fresh === false) moved();
+  }, { onError: () => {} });
+}
+
+/* Changes to the vault take turns. The button is busy until its own is done, so pressing it
+   twice only counts once. Resolves to whether it worked. */
+let turn = Promise.resolve();
+function inTurn(run) {
+  const mine = turn.then(run);
+  turn = mine.catch(() => {});
+  return mine;
+}
+
+function change(run, options = {}) {
+  if (options.button?.getAttribute('aria-busy')) return Promise.resolve(false);
+  options.button?.setAttribute('aria-busy', 'true');
+  return inTurn(() => takeTurn(run, options));
+}
+
+async function takeTurn(run, { button, onError, onStale }) {
+  const { key } = vault;
+  try {
+    await run();
+    return true;
+  } catch (error) {
+    // Locked meanwhile, so there's nothing here to put right.
+    if (key && !vault.key) return false;
+    if (error.status === 409) {
+      for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
+      await catchUp(error);
+      onStale?.(error);
+    } else if (onError) onError(error);
+    else toast(error.message, { danger: true });
+    return false;
+  } finally {
+    button?.removeAttribute('aria-busy');
+  }
+}
+
+function cameBack() {
+  if (document.hidden || !vault.key) return;
+  tick();
+  if (Date.now() - vault.loadedAt > 60_000 && !passcode.changing && !document.querySelector('dialog[open]')) reread();
+}
+
 /* ---------- Codes ---------- */
 
-function label(code) {
-  return code?.issuer || code?.name || 'Code';
+const COLOURS = ['#59d4b4', '#8aa2ff', '#ff86b4', '#ffc35a', '#56c6e8', '#c299cf', '#f7a46b', '#9bd45a'];
+const label = (code) => code?.issuer || code?.name || 'Code';
+const find = (id) => vault.codes.find((c) => c.id === id);
+
+/* The same service always gets the same colour. */
+function colourOf(code) {
+  let sum = 0;
+  for (const char of label(code).toLowerCase()) sum = (sum * 31 + char.codePointAt(0)) >>> 0;
+  return COLOURS[sum % COLOURS.length];
 }
 
-function visibleCodes() {
-  const q = state.query;
-  return state.codes.filter(({ code }) => !q
-    || (code?.issuer || '').toLowerCase().includes(q)
-    || (code?.name || '').toLowerCase().includes(q));
-}
+function render(fresh = []) {
+  const query = $('search').value.trim().toLowerCase();
+  const shown = vault.codes.filter(({ code }) => !query || `${code?.issuer} ${code?.name}`.toLowerCase().includes(query));
+  $('code-list').replaceChildren(...shown.map(({ id, code }) => (code ? tile(id, code, fresh.includes(id)) : brokenTile(id))));
+  $('search-wrap').hidden = vault.codes.length < 6 && !query;
+  $('add-button').hidden = !vault.codes.length;
 
-function render() {
-  const list = $('code-list');
-  const visible = visibleCodes();
-  list.replaceChildren(...visible.map(codeRow));
-  const count = state.codes.length;
-  $('code-count').textContent = count ? `${count} ${count === 1 ? 'code' : 'codes'}` : '';
-  $('search-wrap').hidden = count < 2;
-  $('add-button').hidden = count === 0;
-
-  if (count === 0) {
-    showState({
-      icon: 'key-round',
-      title: 'No codes yet',
-      text: 'When a site offers two-factor sign-in, choose the authenticator app option and scan its QR code here.',
-      action: { label: 'Add your first code', run: openAdd },
-    });
-  } else if (visible.length === 0) {
-    showState({
-      icon: 'search',
-      title: `Nothing matches "${state.query}"`,
-      text: 'Search looks at service and account names.',
-      action: { label: 'Clear search', run: () => { $('search').value = ''; state.query = ''; render(); $('search').focus(); } },
-    });
-  } else {
-    $('codes-state').hidden = true;
+  $('codes-empty').hidden = shown.length > 0;
+  if (!vault.codes.length) {
+    empty('No codes yet', 'Turn on two-factor sign-in on a site, choose “authenticator app”, then scan the QR code it shows you.', 'Add your first code', () => openAdd());
+  } else if (!shown.length) {
+    empty(`Nothing matches “${$('search').value.trim()}”`, '', 'Clear search', () => { $('search').value = ''; render(); $('search').focus(); });
   }
-  paintCodes();
+  paint();
 }
 
-function showState({ icon: name, title, text, action }) {
-  $('codes-state').hidden = false;
-  $('codes-state-icon').setAttribute('href', `/static/icons.svg#${name}`);
-  $('codes-state-title').textContent = title;
-  $('codes-state-text').textContent = text;
-  const button = $('codes-state-action');
-  button.hidden = !action;
-  if (action) {
-    button.textContent = action.label;
-    button.onclick = action.run;
-  }
+function empty(title, text, action, run) {
+  $('empty-title').textContent = title;
+  $('empty-text').textContent = text;
+  $('empty-action').textContent = action;
+  $('empty-action').onclick = run;
 }
 
-function codeRow({ id, code }) {
-  const li = document.createElement('li');
+function tile(id, code, fresh) {
+  const li = make('li', `tile${fresh ? ' is-fresh' : ''}`);
   li.dataset.id = id;
-  li.className = `code${state.fresh === id ? ' is-fresh' : ''}`;
-  if (!code) {
-    li.innerHTML = `
-      <div class="code__mark code__mark--broken">${icon('circle-alert')}</div>
-      <div class="code__text"><span class="code__issuer">This code can't be read</span><span class="code__name">It may have been saved with another passcode.</span></div>
-      <button class="r-icon-btn r-icon-btn--sm code__more" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="More actions">${icon('ellipsis')}</button>`;
-  } else {
-    li.innerHTML = `
-      <div class="code__mark" aria-hidden="true"></div>
-      <div class="code__text"><span class="code__issuer"></span><span class="code__name"></span></div>
-      <button class="code__value" type="button"><span class="code__digits"></span><span class="code__copied" aria-hidden="true">Copied</span></button>
-      <span class="code__timer" aria-hidden="true"><svg viewBox="0 0 24 24"><circle class="code__track" cx="12" cy="12" r="10"/><circle class="code__sweep" cx="12" cy="12" r="10" pathLength="100"/></svg><span class="code__seconds"></span></span>
-      <button class="r-icon-btn r-icon-btn--sm code__more" type="button" aria-haspopup="menu" aria-expanded="false">${icon('ellipsis')}</button>`;
-    li.querySelector('.code__mark').textContent = label(code).trim().charAt(0).toUpperCase();
-    li.querySelector('.code__issuer').textContent = label(code);
-    li.querySelector('.code__name').textContent = code.issuer ? code.name || '' : '';
-    li.querySelector('.code__value').addEventListener('click', () => copyCode(id));
-    li.querySelector('.code__more').setAttribute('aria-label', `More actions for ${label(code)}`);
+  li.style.setProperty('--tile', colourOf(code));
+  li.innerHTML = `
+    <span class="tile__mark" aria-hidden="true"><svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="20"/><circle cx="22" cy="22" r="20" pathLength="100"/></svg><b></b></span>
+    <span class="tile__who"><strong></strong><span></span></span>
+    <button class="r-icon-btn r-icon-btn--sm tile__more" type="button" aria-haspopup="menu" aria-expanded="false">${icon('ellipsis')}</button>
+    <button class="tile__code" type="button"><span class="tile__digits" aria-hidden="true"></span><span class="tile__copied" aria-hidden="true">Copied</span></button>`;
+  li.querySelector('b').textContent = [...label(code).trim()][0]?.toUpperCase() ?? '';
+  li.querySelector('strong').textContent = label(code);
+  li.querySelector('.tile__who span').textContent = code.issuer ? code.name || '' : '';
+  li.querySelector('.tile__code').addEventListener('click', () => copyCode(id, li));
+  if (code.kind === 'counter') {
+    li.classList.add('tile--counter');
+    const next = make('button', 'r-icon-btn r-icon-btn--sm tile__next');
+    next.innerHTML = icon('refresh-cw');
+    next.setAttribute('aria-label', `Next ${label(code)} code`);
+    next.title = 'Next code';
+    next.addEventListener('click', () => change(async () => {
+      const now = find(id)?.code;
+      if (!now) return;
+      await vault.save(id, { ...now, counter: (Number(now.counter) || 0) + 1 });
+      paint();
+    }, { button: next }));
+    li.append(next);
   }
-  const more = li.querySelector('.code__more');
-  more.addEventListener('click', (event) => {
-    event.stopPropagation();
-    toggleCodeMenu(id, more);
-  });
+  const left = code.recovery?.filter((r) => !r.used).length;
+  if (code.recovery?.length) {
+    const spare = make('button', 'tile__spare', left ? `${plural(left, 'backup code')} left` : 'No backup codes left');
+    spare.addEventListener('click', () => openRecovery(id));
+    li.append(spare);
+  }
+  addMore(li, id, label(code));
   return li;
 }
 
-const codeCache = new Map();
-
-async function currentCode(code) {
-  const period = Number(code.period) || 30;
-  const step = Math.floor(Date.now() / 1000 / period);
-  const cacheKey = `${code.secret}:${code.digits}:${code.algorithm}:${period}:${step}`;
-  if (!codeCache.has(cacheKey)) {
-    if (codeCache.size > 200) codeCache.clear();
-    codeCache.set(cacheKey, await TOTP.generate(code.secret, Number(code.digits) || 6, code.algorithm || 'SHA-1', period));
-  }
-  return codeCache.get(cacheKey);
+function brokenTile(id) {
+  const li = make('li', 'tile tile--broken');
+  li.dataset.id = id;
+  li.innerHTML = `<span class="tile__mark">${icon('circle-alert')}</span><span class="tile__who"><strong>This one can't be read</strong><span>It was saved with another passcode.</span></span>
+    <button class="r-icon-btn r-icon-btn--sm tile__more" type="button" aria-haspopup="menu" aria-expanded="false">${icon('ellipsis')}</button>`;
+  addMore(li, id, 'the unreadable code');
+  return li;
 }
 
-function spaced(digits) {
-  const half = Math.ceil(digits.length / 2);
-  return `${digits.slice(0, half)} ${digits.slice(half)}`;
+function addMore(li, id, name) {
+  const more = li.querySelector('.tile__more');
+  more.setAttribute('aria-label', `More for ${name}`);
+  more.addEventListener('click', (event) => {
+    event.stopPropagation();
+    toggleMenu(id, more);
+  });
 }
 
-async function paintCodes() {
-  for (const li of $('code-list').children) {
-    const entry = state.codes.find((c) => c.id === li.dataset.id);
-    if (!entry?.code) continue;
-    const period = Number(entry.code.period) || 30;
-    const left = TOTP.getRemainingSeconds(period);
-    const digits = await currentCode(entry.code).catch(() => null);
-    const value = li.querySelector('.code__value');
-    if (!digits) {
-      li.querySelector('.code__digits').textContent = '— —';
-      value.disabled = true;
-      continue;
+const spaced = (text) => (text.length > 5 ? `${text.slice(0, Math.ceil(text.length / 2))} ${text.slice(Math.ceil(text.length / 2))}` : text);
+
+async function paint() {
+  await Promise.all([...$('code-list').children].map(async (li) => {
+    const code = find(li.dataset.id)?.code;
+    if (!code) return;
+    const text = await generate(code).catch(() => '');
+    const digits = li.querySelector('.tile__digits');
+    const button = li.querySelector('.tile__code');
+    button.disabled = !text;
+    if (digits.dataset.text !== text) {
+      // Each digit rolls in when a code replaces another, not the first time it's drawn.
+      const rolls = digits.dataset.text !== undefined;
+      digits.dataset.text = text;
+      digits.replaceChildren(...[...(spaced(text) || 'Can’t make a code')].map((char, i) => {
+        const span = make('span', char === ' ' ? 'gap' : rolls && text ? 'rolls' : '', char);
+        span.style.setProperty('--i', i);
+        return span;
+      }));
+      button.setAttribute('aria-label', `Copy the ${label(code)} code, ${[...text].join(' ')}`);
     }
-    li.querySelector('.code__digits').textContent = spaced(digits);
-    value.setAttribute('aria-label', `${label(entry.code)} code ${digits.split('').join(' ')}, ${left} seconds left. Copy`);
-    li.querySelector('.code__seconds').textContent = left;
-    li.querySelector('.code__sweep').style.strokeDashoffset = String(100 - (left / period) * 100);
+    if (code.kind === 'counter') return;
+    const left = secondsLeft(code);
+    li.style.setProperty('--left', (left / periodOf(code)) * 100);
     li.classList.toggle('is-ending', left <= 5);
-  }
+  }));
 }
 
-let ticking = null;
+let ticking;
 function tick() {
   clearTimeout(ticking);
-  if (!state.key) return;
-  paintCodes();
+  if (!vault.key) return;
+  paint();
   ticking = setTimeout(tick, 1000 - (Date.now() % 1000));
 }
 
-async function copyCode(id) {
-  const entry = state.codes.find((c) => c.id === id);
-  if (!entry?.code) return;
-  const digits = await currentCode(entry.code);
+async function copyText(text) {
   try {
-    await navigator.clipboard.writeText(digits);
+    await navigator.clipboard.writeText(text);
+    return true;
   } catch {
-    toast(`Your browser didn't allow copying. The code is ${spaced(digits)}.`, { tone: 'danger' });
-    return;
-  }
-  const li = [...$('code-list').children].find((el) => el.dataset.id === id);
-  li?.classList.add('is-copied');
-  setTimeout(() => li?.classList.remove('is-copied'), 1400);
-  toast(`Copied the ${label(entry.code)} code`);
-}
-
-function markFresh(id) {
-  state.fresh = id;
-  render();
-  setTimeout(() => {
-    if (state.fresh !== id) return;
-    state.fresh = null;
-    document.querySelector('.code.is-fresh')?.classList.remove('is-fresh');
-  }, 4000);
-}
-
-/* ---------- Saving ---------- */
-
-function newId() {
-  return crypto.randomUUID ? crypto.randomUUID() : hex(crypto.getRandomValues(new Uint8Array(16)));
-}
-
-function duplicateOf(secret) {
-  const clean = secret.toUpperCase().replace(/[\s=]/g, '');
-  return state.codes.find(({ code }) => code && code.secret.toUpperCase().replace(/[\s=]/g, '') === clean);
-}
-
-async function saveCode(id, code) {
-  const encrypted = await encrypt(id, code);
-  await postJSON('/api/entry', encrypted);
-  const existing = state.codes.find((c) => c.id === id);
-  if (existing) {
-    existing.encrypted = encrypted;
-    existing.code = code;
-  } else {
-    state.codes.push({ id, encrypted, code });
-  }
-}
-
-async function addCode(code) {
-  const twin = duplicateOf(code.secret);
-  if (twin) throw new Error(`You've already added this code, as ${label(twin.code)}.`);
-  const id = newId();
-  await saveCode(id, code);
-  closeDialog('add-dialog');
-  markFresh(id);
-  toast(`Added ${label(code)}`, { action: { label: 'Undo', run: () => removeCode(id, { undo: true }) } });
-}
-
-async function removeCode(id, { undo = false } = {}) {
-  const entry = state.codes.find((c) => c.id === id);
-  try {
-    await api(`/api/entry?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
-  } catch (error) {
-    toast(error.message, { tone: 'danger' });
+    toast(`Your browser didn't allow copying. It's ${text}.`, { danger: true });
     return false;
   }
-  state.codes = state.codes.filter((c) => c.id !== id);
-  render();
-  if (undo) {
-    toast(`Removed ${label(entry?.code)}`);
-  } else {
-    toast(`Deleted ${label(entry?.code)}`, {
-      action: {
-        label: 'Undo',
-        run: async () => {
-          try {
-            await postJSON('/api/entry', entry.encrypted);
-            state.codes.push(entry);
-            markFresh(id);
-            toast(`Restored ${label(entry.code)}`);
-          } catch (error) {
-            toast(error.message, { tone: 'danger' });
-          }
-        },
-      },
-    });
-  }
-  return true;
+}
+
+async function copyCode(id, li) {
+  const entry = find(id);
+  if (!entry?.code || !await copyText(await generate(entry.code))) return;
+  li.classList.add('is-copied');
+  say(`Copied the ${label(entry.code)} code`);
+  setTimeout(() => li.classList.remove('is-copied'), 1200);
 }
 
 /* ---------- Adding ---------- */
 
-let scanner = null;
-let scanning = false;
+/* Codes scanned while locked, added once it's open. */
+let waiting = null;
 
-function openAdd() {
-  openDialog('add-dialog');
-  const camera = !!navigator.mediaDevices?.getUserMedia;
-  $('way-scan').hidden = !camera;
-  chooseWay(camera ? 'scan' : 'key');
-}
-
-function chooseWay(way) {
-  for (const name of ['scan', 'image', 'key']) {
-    $(`way-${name}`).setAttribute('aria-selected', String(name === way));
-    $(`way-${name}`).tabIndex = name === way ? 0 : -1;
-    $(`panel-${name}`).hidden = name !== way;
+async function addCodes(found, { skipped = 0, part } = {}) {
+  const have = new Map(vault.codes.filter((c) => c.code).map(({ code }) => [cleanSecret(code.secret), code]));
+  const fresh = [];
+  for (const code of found) {
+    if (have.has(code.secret)) continue;
+    have.set(code.secret, code);
+    fresh.push(code);
   }
-  if (way === 'scan') startScanner();
-  else stopScanner();
-  if (way === 'key') $('key-issuer').focus();
-}
-
-function setScanHint(text, isError = false) {
-  $('scan-hint').textContent = text;
-  $('scan-hint').className = isError ? 'r-error' : 'r-hint';
-}
-
-async function startScanner() {
-  if (scanning) return;
-  if (!window.Html5Qrcode) {
-    setScanHint('The scanner is still loading. Try again in a moment.', true);
+  const already = found.length - fresh.length;
+  if (!fresh.length && !(part?.of > 1)) throw new Error(found.length === 1 ? `That's already here, as ${label(have.get(found[0].secret))}.` : 'All of those are already here.');
+  const ids = fresh.length ? await vault.addAll(fresh) : [];
+  $('search').value = '';
+  render(ids);
+  const missed = skipped ? `. ${skipped} couldn't be read` : '';
+  const said = `${fresh.length === 1 ? `Added ${label(fresh[0])}` : `Added ${plural(fresh.length, 'code')}`}${already ? `. ${already} already here` : ''}${missed}`;
+  if (part?.of > 1 && nextPart(part)) {
+    if (missed) toast(said, { danger: true });
     return;
   }
-  setScanHint('Point your camera at the QR code the site shows when you turn on two-factor sign-in.');
-  scanner = scanner || new Html5Qrcode('scanner', { verbose: false });
-  scanning = true;
-  try {
-    await scanner.start({ facingMode: 'environment' }, { fps: 10, qrbox: (w, h) => { const s = Math.floor(Math.min(w, h) * 0.7); return { width: s, height: s }; } }, onScan, () => {});
-  } catch (error) {
-    scanning = false;
-    const denied = /permission|notallowed/i.test(String(error?.name || error));
-    setScanHint(denied
-      ? "roturAuth can't use your camera. Allow it in your browser's site settings, or add the code from a screenshot or its setup key."
-      : "Couldn't find a camera. Add the code from a screenshot or its setup key instead.", true);
+  $('add-dialog').close();
+  location.hash = 'codes';
+  toast(said, { danger: !!missed });
+}
+
+/* Which QR codes of a big Google Authenticator export have been scanned. Keeps the camera
+   going and says how many are left, or false once that was the last. */
+let batch = { id: null, seen: new Set() };
+function nextPart({ at, of, batch: id }) {
+  if (batch.id !== id) batch = { id, seen: new Set() };
+  batch.seen.add(at);
+  if (batch.seen.size >= of) {
+    batch = { id: null, seen: new Set() };
+    return false;
+  }
+  location.hash = 'codes';
+  if (!$('add-dialog').open) openAdd();
+  $('scan-hint').dataset.text = `That was ${batch.seen.size} of ${of}. Show the next QR code.`;
+  showScan(true);
+  return true;
+}
+
+function addWaiting() {
+  const { codes, ...rest } = waiting;
+  return change(async () => {
+    await addCodes(codes, rest);
+    waiting = null;
+  }, {
+    onError: (error) => {
+      if (error.status === undefined) {
+        waiting = null;
+        toast(error.message, { danger: true });
+      } else toast(error.message, { danger: true, action: ['Try again', () => { if (waiting && vault.key) addWaiting(); }] });
+    },
+  });
+}
+
+/* A QR code from the camera, a picture or the clipboard. Throws what to tell the person. */
+async function useLink(text) {
+  const found = readLink(text);
+  if (!found) throw new Error("That QR code isn't for signing in to anything.");
+  if (found.signIn) {
+    $('add-dialog').close();
+    location.hash = 'approve';
+    setSignInCode(found.signIn);
+    $('approve-submit').focus();
+    return;
+  }
+  if (!vault.key) {
+    waiting = found;
+    $('add-dialog').close();
+    location.hash = 'codes';
+    toast(`Unlock your codes to add ${found.codes.length === 1 ? label(found.codes[0]) : 'those'}`);
+    return;
+  }
+  let problem;
+  await change(() => addCodes(found.codes, found), { onError: (error) => { problem = error; } });
+  if (problem) throw problem;
+}
+
+let scanner = null;
+let scanning = null;
+let retry;
+
+function openAdd({ device = false } = {}) {
+  closeMenu();
+  $('add-title').textContent = device ? 'Scan the device’s code' : 'Add a code';
+  $('show-key').hidden = device;
+  $('scan-hint').dataset.text = device ? 'Point your camera at the QR code on the device.' : 'Point your camera at the QR code the site shows you.';
+  $('add-key').reset();
+  $('key-error').hidden = true;
+  $('add-dialog').showModal();
+  showScan(true);
+}
+
+function showScan(on) {
+  $('add-scan').hidden = !on;
+  $('add-key').hidden = on;
+  if (on) startCamera();
+  else {
+    stopCamera();
+    $('key-issuer').focus();
   }
 }
 
-function stopScanner() {
-  if (!scanning || !scanner) return;
-  scanning = false;
-  scanner.stop().catch(() => {});
+function scanHint(text = $('scan-hint').dataset.text, wrong = false) {
+  $('scan-hint').textContent = text;
+  $('scan-hint').className = wrong ? 'r-error' : 'r-hint';
 }
 
-async function onScan(text) {
-  if (!scanning) return;
-  stopScanner();
+const wantsCamera = () => $('add-dialog').open && !$('add-scan').hidden;
+
+function reader() {
+  if (!window.Html5Qrcode) throw new Error('The scanner is still loading. Try again in a moment.');
+  scanner ??= new window.Html5Qrcode('scanner', { verbose: false });
+  return scanner;
+}
+
+async function startCamera() {
+  await stopCamera();
+  if (!wantsCamera()) return;
+  scanHint();
+  $('scanner').hidden = !navigator.mediaDevices?.getUserMedia;
+  if ($('scanner').hidden) {
+    scanHint('No camera here. Use a screenshot of the QR code, or paste one.');
+    return;
+  }
+  let done = false;
+  const box = (w, h) => { const side = Math.max(60, Math.floor(Math.min(w, h) * 0.7)); return { width: side, height: side }; };
+  const mine = (async () => reader().start({ facingMode: 'environment' }, { fps: 10, qrbox: box }, async (text) => {
+    if (done) return;
+    done = true;
+    await stopCamera();
+    try {
+      await useLink(text);
+    } catch (error) {
+      scanHint(error.message, true);
+      retry = setTimeout(startCamera, 2500);
+    }
+  }, () => {}))();
+  scanning = mine;
   try {
-    await addFromUri(text);
+    await mine;
   } catch (error) {
-    setScanHint(error.message, true);
-    setTimeout(() => { if (!$('add-dialog').hidden && !$('panel-scan').hidden) startScanner(); }, 2500);
+    if (scanning !== mine) return;
+    scanning = null;
+    $('scanner').hidden = true;
+    scanHint(/permission|notallowed/i.test(String(error?.name || error))
+      ? "Your browser isn't letting roturAuth use the camera. Allow it in the site's settings, or use a screenshot."
+      : 'No camera found. Use a screenshot of the QR code, or paste one.');
   }
 }
 
-async function addFromUri(text) {
-  const parsed = TOTP.parseOtpAuthUrl(text);
-  if (!parsed?.secret) throw new Error("That QR code isn't a two-factor code. Look for the one shown when you turn on an authenticator app.");
-  await addCode({ issuer: parsed.issuer, name: parsed.name, secret: parsed.secret.toUpperCase(), digits: parsed.digits, algorithm: parsed.algorithm, period: parsed.period });
+/* Stopping takes a moment, and the camera can't be started again until it's done. */
+let stopping = Promise.resolve();
+function stopCamera() {
+  clearTimeout(retry);
+  const running = scanning;
+  scanning = null;
+  if (running) stopping = stopping.then(() => running).then(() => scanner.stop()).catch(() => {});
+  return stopping;
 }
 
-async function addFromImage(file) {
+async function readImage(file) {
   if (!file) return;
-  const drop = $('drop');
-  drop.classList.add('is-busy');
+  await stopCamera();
   try {
-    if (!window.Html5Qrcode) throw new Error('The QR reader is still loading. Try again in a moment.');
-    scanner = scanner || new Html5Qrcode('scanner', { verbose: false });
-    const text = await scanner.scanFile(file, false).catch(() => { throw new Error("Couldn't find a QR code in that image. Try a sharper screenshot, or enter the setup key."); });
-    await addFromUri(text);
+    const text = await reader().scanFile(file, false).catch(() => { throw new Error("Couldn't find a QR code in that picture. Try a sharper one."); });
+    await useLink(text);
   } catch (error) {
-    toast(error.message, { tone: 'danger' });
-  } finally {
-    drop.classList.remove('is-busy');
-    $('qr-file').value = '';
+    scanHint(error.message, true);
   }
+  $('qr-file').value = '';
 }
 
-async function addFromKey(event) {
+async function addKey(event) {
   event.preventDefault();
-  const issuer = $('key-issuer').value.trim();
-  const name = $('key-name').value.trim();
-  const secret = $('key-secret').value.toUpperCase().replace(/[\s=-]/g, '');
-  const error = $('key-error');
+  const secret = cleanSecret($('key-secret').value);
   const fail = (message, field) => {
-    error.textContent = message;
-    error.hidden = false;
-    $(field).setAttribute('aria-invalid', 'true');
-    $(field).focus();
+    $('key-error').textContent = message;
+    $('key-error').hidden = false;
+    field?.setAttribute('aria-invalid', 'true');
+    field?.focus();
   };
-  error.hidden = true;
-  for (const id of ['key-issuer', 'key-secret']) $(id).removeAttribute('aria-invalid');
-  if (!issuer) return fail('Say which service this code is for, like GitHub.', 'key-issuer');
-  if (!secret) return fail('Enter the setup key shown under the QR code.', 'key-secret');
-  if (!/^[A-Z2-7]{16,}$/.test(secret)) return fail('That setup key has a character it can’t have. Keys use the letters A to Z and the numbers 2 to 7.', 'key-secret');
-
-  const submit = $('key-submit');
-  submit.disabled = true;
-  submit.setAttribute('aria-busy', 'true');
-  try {
-    await addCode({ issuer, name, secret, digits: Number($('key-digits').value), algorithm: $('key-algorithm').value, period: Number($('key-period').value) });
-    $('panel-key').reset();
-  } catch (err) {
-    fail(err.message, 'key-secret');
-  } finally {
-    submit.disabled = false;
-    submit.removeAttribute('aria-busy');
-  }
+  $('key-error').hidden = true;
+  for (const field of [$('key-issuer'), $('key-secret')]) field.removeAttribute('aria-invalid');
+  const issuer = $('key-issuer').value.trim();
+  if (!issuer) return fail('Say which service it’s for.', $('key-issuer'));
+  if (!isSecret(secret)) return fail(secret ? 'That key isn’t right. Keys only have the letters A to Z and the numbers 2 to 7.' : 'Enter the setup key the site shows under its QR code.', $('key-secret'));
+  const kind = $('key-kind').value;
+  const code = { issuer, name: $('key-name').value.trim(), secret, digits: Number($('key-digits').value), algorithm: $('key-algorithm').value, period: Number($('key-period').value), ...(kind && { kind }), ...(kind === 'counter' && { counter: 0 }) };
+  await change(() => addCodes([code]), { button: event.submitter, onError: (error) => fail(error.message, $('key-secret')) });
 }
 
-/* ---------- Rename and delete ---------- */
+/* ---------- Rename, backup codes, delete ---------- */
+
+let editing = null;
 
 function openEdit(id) {
-  const entry = state.codes.find((c) => c.id === id);
-  if (!entry?.code) return;
-  $('edit-issuer').value = entry.code.issuer || '';
-  $('edit-name').value = entry.code.name || '';
+  editing = id;
+  const { code } = find(id);
+  $('edit-issuer').value = code.issuer || '';
+  $('edit-name').value = code.name || '';
   $('edit-error').hidden = true;
-  const form = $('edit-dialog').querySelector('form');
-  form.onsubmit = async (event) => {
-    event.preventDefault();
-    const issuer = $('edit-issuer').value.trim();
-    const name = $('edit-name').value.trim();
-    if (!issuer) {
-      $('edit-error').textContent = 'Say which service this code is for.';
-      $('edit-error').hidden = false;
-      $('edit-issuer').focus();
-      return;
-    }
-    const before = { ...entry.code };
-    const submit = $('edit-submit');
-    submit.disabled = true;
-    submit.setAttribute('aria-busy', 'true');
-    try {
-      await saveCode(id, { ...entry.code, issuer, name });
-      closeDialog('edit-dialog');
-      markFresh(id);
-      toast(`Renamed to ${issuer}`, {
-        action: { label: 'Undo', run: () => saveCode(id, before).then(() => { markFresh(id); toast(`Changed back to ${label(before)}`); }).catch((e) => toast(e.message, { tone: 'danger' })) },
-      });
-    } catch (error) {
-      $('edit-error').textContent = error.message;
-      $('edit-error').hidden = false;
-    } finally {
-      submit.disabled = false;
-      submit.removeAttribute('aria-busy');
-    }
-  };
-  openDialog('edit-dialog');
-  $('edit-issuer').focus();
+  $('edit-dialog').showModal();
   $('edit-issuer').select();
 }
 
-function openDelete(id) {
-  const entry = state.codes.find((c) => c.id === id);
-  const name = label(entry?.code);
-  $('delete-title').textContent = entry?.code ? `Delete the ${name} code?` : 'Delete this code?';
-  $('delete-text').textContent = entry?.code
-    ? `You won't be able to make ${name} codes here any more. Before you delete it, turn off two-factor sign-in on ${name} or make sure you have another way in.`
-    : "It can't be read, so it can't make codes. Deleting it can't make things worse.";
-  $('delete-submit').onclick = async () => {
-    const submit = $('delete-submit');
-    submit.disabled = true;
-    submit.setAttribute('aria-busy', 'true');
-    const done = await removeCode(id);
-    submit.disabled = false;
-    submit.removeAttribute('aria-busy');
-    if (done) closeDialog('delete-dialog');
-  };
-  openDialog('delete-dialog');
-  $('delete-submit').focus();
+async function saveEdit(event) {
+  event.preventDefault();
+  const issuer = $('edit-issuer').value.trim();
+  const error = (message) => { $('edit-error').textContent = message; $('edit-error').hidden = false; };
+  if (!issuer) return error('Say which service it’s for.');
+  await change(async () => {
+    await vault.save(editing, { ...find(editing).code, issuer, name: $('edit-name').value.trim() });
+    $('edit-dialog').close();
+    render([editing]);
+  }, { button: event.submitter, onError: (e) => error(e.message) });
 }
 
-/* ---------- Backup ---------- */
-
-function downloadBackup() {
-  const codes = state.codes.filter((c) => c.code).map(({ id, code }) => ({ id, ...code }));
-  const blob = new Blob([JSON.stringify({ version: 1, exported: new Date().toISOString(), entries: codes }, null, 2)], { type: 'application/json' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `roturauth-backup-${new Date().toISOString().slice(0, 10)}.json`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  toast(`Downloaded a backup of ${codes.length} ${codes.length === 1 ? 'code' : 'codes'}`);
+function openRecovery(id) {
+  editing = id;
+  const { code } = find(id);
+  $('recovery-title').textContent = `${label(code)} backup codes`;
+  showRecovery(!code.recovery?.length);
+  $('recovery-dialog').showModal();
 }
 
-async function restoreBackup(file) {
-  if (!file) return;
-  try {
-    let parsed;
-    try {
-      parsed = JSON.parse(await file.text());
-    } catch {
-      throw new Error("That file isn't a roturAuth backup.");
-    }
-    const list = Array.isArray(parsed) ? parsed : parsed.entries || parsed.db;
-    if (!Array.isArray(list)) throw new Error("That file isn't a roturAuth backup.");
-    const seen = new Set(state.codes.filter((c) => c.code).map((c) => c.code.secret.toUpperCase()));
-    const fresh = [];
-    let skipped = 0;
-    for (const item of list) {
-      const secret = String(item?.secret || '').toUpperCase().replace(/[\s=]/g, '');
-      if (!/^[A-Z2-7]+$/.test(secret) || seen.has(secret)) {
-        skipped++;
-        continue;
-      }
-      seen.add(secret);
-      const code = { issuer: String(item.issuer || ''), name: String(item.name || ''), secret, digits: Number(item.digits) || 6, algorithm: item.algorithm || 'SHA-1', period: Number(item.period) || 30 };
-      const id = newId();
-      fresh.push({ id, code, encrypted: await encrypt(id, code) });
-    }
-    if (fresh.length === 0) {
-      toast(skipped ? 'Every code in that backup is already here.' : 'That backup has no codes in it.');
-      return;
-    }
-    await postJSON('/api/entries', { entries: fresh.map((f) => f.encrypted) });
-    state.codes.push(...fresh);
-    closeDialog('settings-dialog');
-    render();
-    toast(`Restored ${fresh.length} ${fresh.length === 1 ? 'code' : 'codes'}${skipped ? `. ${skipped} were already here` : ''}`);
-  } catch (error) {
-    toast(error.message, { tone: 'danger' });
-  } finally {
-    $('restore-file').value = '';
+function showRecovery(edit) {
+  const list = find(editing).code.recovery || [];
+  $('recovery-view').hidden = edit;
+  $('recovery-form').hidden = !edit;
+  $('recovery-error').hidden = true;
+  if (edit) {
+    $('recovery-text').value = list.map((r) => r.code).join('\n');
+    return;
   }
+  $('recovery-list').replaceChildren(...list.map((item) => {
+    const li = make('li', item.used ? 'is-used' : '');
+    const copy = make('button', 'recovery__code', item.code);
+    copy.title = 'Copy';
+    copy.addEventListener('click', async () => { if (await copyText(item.code)) toast('Copied. Tick it off once you’ve used it'); });
+    const used = make('label', 'r-check');
+    const box = make('input');
+    box.type = 'checkbox';
+    box.checked = item.used;
+    box.addEventListener('change', async () => {
+      const id = editing;
+      const used = box.checked;
+      // Read when its turn comes, so ticking two quickly keeps both.
+      const ok = await change(async () => {
+        const { code: now } = find(id);
+        await vault.save(id, { ...now, recovery: now.recovery.map((r) => (r.code === item.code ? { ...r, used } : r)) });
+      });
+      if (!ok) box.checked = !used;
+      else {
+        li.classList.toggle('is-used', box.checked);
+        render();
+      }
+    });
+    used.append(box, 'Used');
+    li.append(copy, used);
+    return li;
+  }));
 }
 
-/* ---------- Settings ---------- */
+async function saveRecovery(event) {
+  event.preventDefault();
+  const id = editing;
+  const list = readRecovery($('recovery-text').value);
+  const error = (message) => { $('recovery-error').textContent = message; $('recovery-error').hidden = false; };
+  if (!list.length && !find(id).code.recovery?.length) return error('Paste at least one code.');
+  await change(async () => {
+    const { code } = find(id);
+    const used = new Set(code.recovery?.filter((r) => r.used).map((r) => r.code));
+    await vault.save(id, { ...code, recovery: list.map((text) => ({ code: text, used: used.has(text) })) });
+    render();
+    if (list.length) showRecovery(false);
+    else $('recovery-dialog').close();
+  }, { button: event.submitter, onError: (e) => error(e.message) });
+}
 
-function renderSwatches() {
-  const current = accent.current;
-  const isPreset = accent.swatches.some((s) => s.hex === current);
-  const swatches = accent.swatches.map(({ hex: value, name }) => {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'r-swatch';
+function openDelete(id) {
+  editing = id;
+  const { code } = find(id);
+  $('delete-title').textContent = code ? `Delete ${label(code)}?` : 'Delete this?';
+  $('delete-text').textContent = code
+    ? `Turn off two-factor sign-in on ${label(code)} first, or you could be locked out of it.${code.recovery?.length ? ' Its backup codes go too.' : ''}`
+    : "Nothing can read it, so you won't lose a working code.";
+  $('delete-dialog').showModal();
+}
+
+/* Undo stays on offer until it works: this may be the only copy of the code. */
+function offerUndo(entry, message, danger) {
+  const again = (error) => offerUndo(entry, error.message, true);
+  toast(message, { danger, action: ['Undo', () => change(async () => {
+    if (!vault.key) throw new Error(`Unlock your codes to put ${label(entry.code)} back`);
+    await vault.putBack(entry);
+    render([entry.id]);
+  }, { onError: again, onStale: again })] });
+}
+
+async function deleteCode() {
+  const entry = find(editing);
+  await change(async () => {
+    await vault.remove(entry.id);
+    $('delete-dialog').close();
+    render();
+    offerUndo(entry, `Deleted ${label(entry.code)}`);
+  }, { button: $('delete-submit') });
+}
+
+/* ---------- Files ---------- */
+
+async function importFile(file) {
+  $('import-file').value = '';
+  if (!file) return;
+  const found = readExport(await file.text());
+  if (!found) return toast("Couldn't read that file. If the export is encrypted, export it again without a password.", { danger: true });
+  if (!found.codes.length) return toast('There are no codes in that file.', { danger: true });
+  await change(async () => {
+    await addCodes(found.codes, found);
+  });
+}
+
+function exportFile() {
+  if (!needOpen('export them')) return;
+  const entries = vault.codes.filter((c) => c.code).map(({ id, code }) => ({ id, ...code }));
+  const link = make('a');
+  link.href = URL.createObjectURL(new Blob([JSON.stringify({ version: 1, exported: new Date().toISOString(), entries }, null, 2)], { type: 'application/json' }));
+  link.download = `roturauth-${new Date().toISOString().slice(0, 10)}.json`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  toast(`Exported ${plural(entries.length, 'code')}`);
+}
+
+/* ---------- Signing in a device ---------- */
+
+function setSignInCode(value) {
+  const code = cleanSignInCode(value);
+  $('approve-code').value = code;
+  [...$('boxes').querySelectorAll('b')].forEach((box, i) => {
+    box.textContent = code[i] || '';
+    box.classList.toggle('is-next', i === Math.min(code.length, 5));
+  });
+  $('approve-submit').disabled = code.length < 6;
+}
+
+/* ---------- Colour ---------- */
+
+function drawSwatches() {
+  const { accent } = window;
+  $('swatches').replaceChildren(...accent.swatches.map(({ hex, name }) => {
+    const button = make('button', 'r-swatch');
     button.setAttribute('role', 'radio');
-    button.setAttribute('aria-checked', String(value === current));
+    button.setAttribute('aria-checked', String(hex === accent.current));
     button.setAttribute('aria-label', name);
-    button.title = name;
-    button.style.setProperty('--swatch', value);
+    button.style.setProperty('--swatch', hex);
     button.addEventListener('click', () => {
-      accent.set(value);
-      renderSwatches();
-      $('swatches').querySelector('[aria-checked="true"]')?.focus();
+      accent.set(hex);
+      drawSwatches();
+      $('swatches').querySelector('[aria-checked="true"]').focus();
     });
     return button;
-  });
-  const custom = document.createElement('label');
-  custom.className = 'r-swatch r-swatch--custom';
-  custom.title = 'Custom colour';
-  custom.dataset.checked = String(!isPreset);
-  if (isPreset) custom.innerHTML = icon('plus');
-  else custom.style.setProperty('--swatch', current);
-  const input = document.createElement('input');
-  input.type = 'color';
-  input.value = current;
-  input.setAttribute('aria-label', 'Custom colour');
-  input.addEventListener('input', () => {
-    accent.set(input.value);
-    custom.style.setProperty('--swatch', accent.current);
-    custom.dataset.checked = 'true';
-    custom.querySelector('svg')?.remove();
-    $('swatches').querySelectorAll('[role="radio"]').forEach((el) => el.setAttribute('aria-checked', 'false'));
-  });
-  custom.append(input);
-  $('swatches').replaceChildren(...swatches, custom);
+  }));
 }
 
-function openSettings() {
-  renderSwatches();
-  // Focus returns to the account button on close, since the menu item is hidden by then.
-  $('account-button').focus();
-  openDialog('settings-dialog');
-  $('swatches').querySelector('[aria-checked="true"], input').focus();
-}
+/* ---------- Menu ---------- */
 
-/* ---------- Menus and dialogs ---------- */
+let menuFor = null;
 
-const dialogs = ['add-dialog', 'edit-dialog', 'delete-dialog', 'settings-dialog'];
-let dialogReturn = null;
-
-function toggleCodeMenu(id, button) {
-  const menu = $('code-menu');
-  const wasOpen = state.menuFor === id;
-  closeMenus();
-  if (wasOpen) return;
-  const readable = !!state.codes.find((c) => c.id === id)?.code;
-  state.menuFor = id;
+function toggleMenu(id, button) {
+  const again = menuFor === button;
+  closeMenu();
+  if (again) return;
+  menuFor = button;
   button.setAttribute('aria-expanded', 'true');
-  $('menu-copy').parentElement.hidden = !readable;
-  $('menu-edit').parentElement.hidden = !readable;
-  $('menu-copy').onclick = () => { closeMenus(); copyCode(id); };
-  $('menu-edit').onclick = () => { closeMenus(); openEdit(id); };
-  $('menu-delete').onclick = () => { closeMenus(); openDelete(id); };
+  const readable = !!find(id).code;
+  for (const [name, run] of [['recovery', openRecovery], ['edit', openEdit], ['delete', openDelete]]) {
+    $(`menu-${name}`).parentElement.hidden = !readable && name !== 'delete';
+    $(`menu-${name}`).onclick = () => { closeMenu(); run(id); };
+  }
+  const menu = $('code-menu');
   menu.hidden = false;
   const box = button.getBoundingClientRect();
-  const width = menu.offsetWidth;
-  menu.style.top = `${box.bottom + window.scrollY + 6}px`;
-  menu.style.left = `${Math.max(12, Math.min(box.right - width, window.innerWidth - width - 12)) + window.scrollX}px`;
-  menu.returnTo = button;
-  menu.querySelector('li:not([hidden]) [role="menuitem"]').focus();
+  const below = box.bottom + menu.offsetHeight + 12 < innerHeight;
+  menu.style.top = `${scrollY + (below ? box.bottom + 6 : box.top - menu.offsetHeight - 6)}px`;
+  menu.style.left = `${Math.max(12, box.right - menu.offsetWidth)}px`;
+  menu.querySelector('li:not([hidden]) button').focus();
 }
 
-function closeMenus() {
-  const menu = $('code-menu');
-  if (!menu.hidden && menu.returnTo && menu.contains(document.activeElement)) menu.returnTo.focus();
-  menu.hidden = true;
-  state.menuFor = null;
-  document.querySelectorAll('[aria-expanded="true"]').forEach((el) => el.setAttribute('aria-expanded', 'false'));
-  $('account-menu').hidden = true;
+function closeMenu() {
+  if ($('code-menu').hidden) return;
+  if ($('code-menu').contains(document.activeElement)) menuFor.focus();
+  $('code-menu').hidden = true;
+  menuFor.setAttribute('aria-expanded', 'false');
+  menuFor = null;
 }
 
 function menuKeys(event) {
-  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+  if (event.key === 'Tab') closeMenu();
+  if (!step) return;
   event.preventDefault();
-  const items = [...event.currentTarget.querySelectorAll('[role="menuitem"]')].filter((el) => el.offsetParent);
-  const at = items.indexOf(document.activeElement);
-  items[(at + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus();
-}
-
-function openDialog(id) {
-  closeMenus();
-  dialogReturn = document.activeElement;
-  $(id).hidden = false;
-}
-
-function closeDialog(id) {
-  $(id).hidden = true;
-  if (id === 'add-dialog') stopScanner();
-  dialogReturn?.focus?.();
+  const items = [...event.currentTarget.querySelectorAll('li:not([hidden]) button')];
+  items[(items.indexOf(document.activeElement) + step + items.length) % items.length].focus();
 }
 
 /* ---------- Toasts ---------- */
 
-function toast(message, { tone, action } = {}) {
+/* Read out by screen readers without anything on screen. */
+function say(text) {
+  $('said').textContent = text;
+}
+
+let toastTimer;
+function toast(message, { danger, action } = {}) {
   const region = $('toasts');
-  region.replaceChildren();
-  const el = document.createElement('div');
-  el.className = `r-toast${tone ? ` r-toast--${tone}` : ''}`;
-  el.innerHTML = icon(tone === 'danger' ? 'circle-alert' : 'check');
-  const text = document.createElement('span');
-  text.textContent = message;
-  el.append(text);
+  const el = make('div', `r-toast${danger ? ' r-toast--danger' : ''}`);
+  el.innerHTML = icon(danger ? 'circle-alert' : 'check');
+  el.append(make('span', '', message));
   if (action) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'r-link-btn toast-action';
-    button.textContent = action.label;
-    button.addEventListener('click', () => { el.remove(); action.run(); });
+    const button = make('button', 'r-link-btn toast__action', action[0]);
+    button.addEventListener('click', () => { hideToast(); action[1](); });
     el.append(button);
   }
-  region.append(el);
-  setTimeout(() => el.remove(), action ? 8000 : 4000);
+  // Shown again each time so it sits above a dialog opened since the last one.
+  if (region.matches?.(':popover-open')) region.hidePopover();
+  region.showPopover?.();
+  region.replaceChildren(el);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(hideToast, action ? 12000 : danger ? 8000 : 4000);
+}
+
+function hideToast() {
+  const region = $('toasts');
+  region.replaceChildren();
+  if (region.matches?.(':popover-open')) region.hidePopover();
 }
 
 /* ---------- Wiring ---------- */
 
-function bind() {
-  $('numpad').addEventListener('click', (event) => {
-    const key = event.target.closest('button');
-    if (key) press(key.dataset.erase !== undefined ? 'erase' : key.dataset.digit);
-  });
-  document.addEventListener('keydown', (event) => {
-    if (!$('screen-passcode').hidden && !event.metaKey && !event.ctrlKey && !event.altKey) {
-      if (/^[0-9]$/.test(event.key)) press(event.key);
-      else if (event.key === 'Backspace') press('erase');
-      return;
-    }
-    if (event.key === 'Escape') {
-      for (const id of dialogs) if (!$(id).hidden) return closeDialog(id);
-      closeMenus();
-    }
-  });
+$('numpad').addEventListener('click', (event) => {
+  const key = event.target.closest('button');
+  if (key) press('erase' in key.dataset ? 'erase' : key.dataset.digit);
+});
+$('passcode-foot').addEventListener('click', footPressed);
+document.addEventListener('keydown', (event) => {
+  if (event.metaKey || event.ctrlKey || event.altKey || document.querySelector('dialog[open]')) return;
+  if (/^[0-9]$/.test(event.key)) press(event.key);
+  else if (event.key === 'Backspace') press('erase');
+  else if (event.key === 'Escape') closeMenu();
+});
 
-  $('add-button').addEventListener('click', openAdd);
-  for (const way of ['scan', 'image', 'key']) $(`way-${way}`).addEventListener('click', () => chooseWay(way));
-  $('add-dialog').querySelector('.add__ways').addEventListener('keydown', (event) => {
-    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-    const tabs = [...event.currentTarget.querySelectorAll('[role="tab"]')].filter((t) => !t.hidden);
-    const at = tabs.indexOf(document.activeElement);
-    const next = tabs[(at + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length];
-    next.focus();
-    next.click();
-  });
-  $('qr-file').addEventListener('change', (event) => addFromImage(event.target.files[0]));
-  const drop = $('drop');
-  drop.addEventListener('dragover', (event) => { event.preventDefault(); drop.classList.add('is-over'); });
-  drop.addEventListener('dragleave', () => drop.classList.remove('is-over'));
-  drop.addEventListener('drop', (event) => { event.preventDefault(); drop.classList.remove('is-over'); addFromImage(event.dataTransfer.files[0]); });
-  $('panel-key').addEventListener('submit', addFromKey);
+$('lock').addEventListener('click', lock);
+$('add-button').addEventListener('click', () => openAdd());
+$('search').addEventListener('input', () => render());
 
-  $('search').addEventListener('input', (event) => { state.query = event.target.value.trim().toLowerCase(); render(); });
+$('show-key').addEventListener('click', () => { if (needOpen('add one')) showScan(false); });
+$('show-scan').addEventListener('click', () => showScan(true));
+$('add-key').addEventListener('submit', addKey);
+$('add-dialog').addEventListener('close', stopCamera);
+$('qr-file').addEventListener('change', (event) => readImage(event.target.files[0]));
+document.addEventListener('paste', (event) => {
+  if (!wantsCamera()) return;
+  const image = [...event.clipboardData.files].find((file) => file.type.startsWith('image/'));
+  const text = event.clipboardData.getData('text');
+  if (image) readImage(image);
+  else if (text) useLink(text).catch(() => scanHint("That isn't a QR code or a setup link.", true));
+});
+$('add-dialog').addEventListener('dragover', (event) => event.preventDefault());
+$('add-dialog').addEventListener('drop', (event) => { event.preventDefault(); if (wantsCamera()) readImage(event.dataTransfer.files[0]); });
 
-  $('account-button').addEventListener('click', (event) => {
-    event.stopPropagation();
-    const open = $('account-menu').hidden;
-    closeMenus();
-    $('account-menu').hidden = !open;
-    $('account-button').setAttribute('aria-expanded', String(open));
-    if (open) $('account-menu').querySelector('[role="menuitem"]').focus();
-  });
-  $('open-settings').addEventListener('click', openSettings);
-  $('lock').addEventListener('click', lock);
-  $('sign-out').addEventListener('click', signOut);
-  $('backup').addEventListener('click', downloadBackup);
-  $('restore-file').addEventListener('change', (event) => restoreBackup(event.target.files[0]));
+$('edit-form').addEventListener('submit', saveEdit);
+$('recovery-form').addEventListener('submit', saveRecovery);
+$('recovery-change').addEventListener('click', () => { showRecovery(true); $('recovery-text').focus(); });
+$('delete-submit').addEventListener('click', deleteCode);
+$('reset-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  change(async () => {
+    await vault.reset($('reset-name').value.trim().replace(/^@/, ''));
+    $('reset-dialog').close();
+    ask('choose');
+  }, { button: event.submitter, onError: (error) => { $('reset-error').textContent = error.message; $('reset-error').hidden = false; } });
+});
 
-  for (const menu of [$('code-menu'), $('account-menu')]) {
-    menu.addEventListener('click', (event) => event.stopPropagation());
-    menu.addEventListener('keydown', menuKeys);
-  }
-  document.addEventListener('click', closeMenus);
-  window.addEventListener('resize', closeMenus);
-  for (const id of dialogs) {
-    $(id).addEventListener('click', (event) => {
-      if (event.target === $(id) || event.target.closest('[data-close]')) closeDialog(id);
-    });
-  }
+$('approve-code').addEventListener('input', (event) => setSignInCode(event.target.value));
+$('approve-scan').addEventListener('click', () => openAdd({ device: true }));
+$('approve-form').addEventListener('submit', () => setTimeout(() => setSignInCode(''), 500));
 
-  const online = () => { $('offline-note').hidden = navigator.onLine; };
-  window.addEventListener('online', online);
-  window.addEventListener('offline', online);
-  online();
-  // Codes change on the half-minute even while the tab sleeps, so catch up when it's back.
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
+$('change-passcode').addEventListener('click', changePasscode);
+$('import').addEventListener('click', () => { if (needOpen('import more')) $('import-file').click(); });
+$('import-file').addEventListener('change', (event) => importFile(event.target.files[0]));
+$('backup').addEventListener('click', exportFile);
+$('sign-out').addEventListener('click', signOut);
+
+$('code-menu').addEventListener('keydown', menuKeys);
+document.addEventListener('click', closeMenu);
+addEventListener('resize', closeMenu);
+for (const dialog of document.querySelectorAll('dialog')) {
+  dialog.addEventListener('mousedown', (event) => { if (event.target === dialog) dialog.close(); });
+  dialog.addEventListener('click', (event) => { if (event.target.closest('[data-close]')) dialog.close(); });
 }
 
+const online = () => { $('offline-note').hidden = navigator.onLine; };
+addEventListener('online', online);
+addEventListener('offline', online);
+document.addEventListener('visibilitychange', cameBack);
+addEventListener('hashchange', showView);
+
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/static/sw.js').catch(() => {});
-bind();
-open();
+online();
+drawSwatches();
+setSignInCode('');
+showView();
+start();

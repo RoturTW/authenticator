@@ -2,7 +2,7 @@
 // src/accent/accent.ts: accent.css derives every --r-accent-* token from --r-accent-base,
 // and this only sets that one colour (and the text colour that sits on it). It runs in
 // <head> so the page never paints in the wrong colour first.
-const accent = (() => {
+window.accent = (() => {
   const fallback = '#59d4b4';
   const hex = /^#[0-9a-f]{6}$/i;
   const key = `rotur-accent:authenticator:${document.documentElement.dataset.user || 'signed-out'}`;

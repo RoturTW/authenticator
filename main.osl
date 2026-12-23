@@ -8,6 +8,9 @@ r.use(serve.logger())
 
 r.views("templates")
 r.static("/static", "./static")
+// What the pages load. The address changes each time the server starts, so a browser can't mix
+// a new page with scripts it kept from before.
+r.static(assetsPath, "./static")
 
 r.get("/{$}", homePage)
 r.get("/auth", authPage)
@@ -26,6 +29,8 @@ api.get("/vault", requireToken, handleGetVault)
 api.post("/setup", requireToken, handleSetup)
 api.post("/entry", requireToken, handleSaveEntry)
 api.post("/entries", requireToken, handleImportEntries)
+api.post("/passcode", requireToken, handlePasscode)
+api.post("/reset", requireToken, handleReset)
 api.delete("/entry", requireToken, handleDeleteEntry)
 
 r.run(":5619")

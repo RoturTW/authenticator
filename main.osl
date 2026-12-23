@@ -8,6 +8,9 @@ r.use(serve.logger())
 
 r.views("templates")
 r.static("/static", "./static")
+// What the pages load. The address changes each time the server starts, so a browser can't mix
+// a new page with scripts it kept from before.
+r.static(assetsPath, "./static")
 
 r.get("/{$}", homePage)
 r.get("/auth", authPage)

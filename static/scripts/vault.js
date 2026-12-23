@@ -65,6 +65,7 @@ export const vault = {
   /* { salt, verifier, iterations }, or null before a passcode is chosen. */
   lock: null,
   key: null,
+  loadedAt: 0,
   /* As saved: { id, nonce, ciphertext }. */
   sealed: [],
   /* While open: { id, sealed, code }, code null when it can't be read. */
@@ -72,6 +73,7 @@ export const vault = {
 
   async load() {
     const data = await api('/api/vault');
+    this.loadedAt = Date.now();
     this.lock = data.setup ? { salt: data.salt, verifier: data.verifier, iterations: data.iterations || 100000 } : null;
     this.sealed = data.entries || [];
   },
@@ -98,10 +100,11 @@ export const vault = {
 
   async read() {
     const { key } = this;
+    if (!key) return;
     const known = new Map(this.codes.map((c) => [c.id, c]));
     const codes = await Promise.all(this.sealed.map(async (sealed) => {
       const old = known.get(sealed.id);
-      return old?.sealed.nonce === sealed.nonce ? old : { id: sealed.id, sealed, code: await decrypt(key, sealed) };
+      return old?.code && old.sealed.nonce === sealed.nonce ? old : { id: sealed.id, sealed, code: await decrypt(key, sealed) };
     }));
     // Locked while it was decrypting: leave nothing readable behind.
     if (this.key === key) this.codes = codes;
@@ -113,52 +116,65 @@ export const vault = {
     this.codes = [];
   },
 
-  /* Reads what's saved now. false when the passcode has changed, which locks it. */
+  /* Reads what's saved now. false when the passcode has changed, which locks it, and null
+     when it was locked meanwhile. */
   async refresh() {
+    const { key } = this;
     const before = this.lock.verifier;
     await this.load();
+    if (!key || this.key !== key) return null;
     if (this.lock?.verifier !== before) {
       this.key = null;
       this.codes = [];
       return false;
     }
     await this.read();
-    return true;
+    return this.key === key ? true : null;
   },
 
+  /* These leave the list alone if it was locked while saving: what's saved is read again
+     when it's opened. */
   async save(id, code) {
-    const sealed = await encrypt(this.key, id, code);
+    const { key } = this;
+    const sealed = await encrypt(key, id, code);
     const old = this.codes.find((c) => c.id === id);
     await post('/api/entry', { ...sealed, from: old?.sealed.nonce ?? '', verifier: this.lock.verifier });
+    if (this.key !== key) return;
     if (old) Object.assign(old, { sealed, code });
     else this.codes.push({ id, sealed, code });
   },
 
   async addAll(codes) {
+    const { key } = this;
     const fresh = await Promise.all(codes.map(async (code) => {
       const id = crypto.randomUUID();
-      return { id, code, sealed: await encrypt(this.key, id, code) };
+      return { id, code, sealed: await encrypt(key, id, code) };
     }));
     await post('/api/entries', { entries: fresh.map((f) => f.sealed), verifier: this.lock.verifier });
-    this.codes.push(...fresh);
+    if (this.key === key) this.codes.push(...fresh);
     return fresh.map((f) => f.id);
   },
 
   /* Puts back an entry just deleted, still encrypted, so it works for unreadable ones too. */
   async putBack(entry) {
+    const { key } = this;
     await post('/api/entry', { ...entry.sealed, from: '', verifier: this.lock.verifier });
-    this.codes.push(entry);
+    if (this.key === key) this.codes.push(entry);
   },
 
   async remove(id) {
-    await api(`/api/entry?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const { nonce } = this.codes.find((c) => c.id === id).sealed;
+    await api(`/api/entry?${new URLSearchParams({ id, from: nonce })}`, { method: 'DELETE' });
     this.codes = this.codes.filter((c) => c.id !== id);
   },
 
   /* Every entry is encrypted again and saved in one go. One that can't be read stays as it is. */
   async changePasscode(passcode) {
     const { key, lock } = await newLock(passcode);
-    const codes = await Promise.all(this.codes.map(async (entry) => ({ ...entry, sealed: entry.code ? await encrypt(key, entry.id, entry.code) : entry.sealed })));
+    const codes = await Promise.all(this.codes.map(async (entry) => {
+      const code = entry.code ?? await decrypt(this.key, entry.sealed);
+      return { id: entry.id, code, sealed: code ? await encrypt(key, entry.id, code) : entry.sealed };
+    }));
     const entries = codes.map(({ sealed }, i) => ({ ...sealed, from: this.codes[i].sealed.nonce }));
     await post('/api/passcode', { ...lock, current: this.lock.verifier, entries });
     Object.assign(this, { key, lock, codes });

@@ -31,8 +31,11 @@ test('reads a Google Authenticator export', () => {
   assert.equal(readLink('otpauth-migration://offline?data=CjEK'), null);
   const str = (field, bytes) => [field << 3 | 2, bytes.length, ...bytes];
   const item = [...str(1, [...'Hello!\xde\xad\xbe\xef'].map((c) => c.charCodeAt(0))), ...str(2, Buffer.from('Example:alice@google.com')), ...str(3, Buffer.from('Example')), 4 << 3, 1, 5 << 3, 1, 6 << 3, 2];
-  const data = Buffer.from([...str(1, item), ...str(1, item), 2 << 3, 1]).toString('base64');
-  const read = readLink(`otpauth-migration://offline?data=${encodeURIComponent(data)}`).codes;
+  const md5 = [...str(1, [1, 2, 3, 4, 5, 6]), ...str(2, Buffer.from('old')), 4 << 3, 4];
+  const data = Buffer.from([...str(1, item), ...str(1, item), ...str(1, md5), 2 << 3, 1, 3 << 3, 3, 4 << 3, 1]).toString('base64');
+  const { codes: read, skipped, part } = readLink(`otpauth-migration://offline?data=${encodeURIComponent(data)}`);
+  assert.equal(skipped, 1);
+  assert.deepEqual(part, { of: 3, at: 2, batch: 0 });
   assert.equal(read.length, 2);
   assert.deepEqual(read[0], { issuer: 'Example', name: 'alice@google.com', secret: 'JBSWY3DPEHPK3PXP', digits: 6, algorithm: 'SHA-1', period: 30 });
 });
@@ -58,4 +61,10 @@ test('reads other apps\' files and says what it skipped', () => {
 
 test('reads backup codes however a site lays them out', () => {
   assert.deepEqual(readRecovery('1. abcde-12345\n2) fghij-67890\n\n1234 5678    8765 4321\n1234 5678'), ['abcde-12345', 'fghij-67890', '1234 5678', '8765 4321']);
+});
+
+test('keeps every backup code, however long or many', () => {
+  const phrase = Array.from({ length: 24 }, (_, i) => `word${i}`).join(' ');
+  assert.deepEqual(readRecovery(phrase), [phrase]);
+  assert.equal(readRecovery(Array.from({ length: 100 }, (_, i) => `code-${i}`).join('\n')).length, 100);
 });

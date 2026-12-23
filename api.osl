@@ -1,6 +1,8 @@
 import "std:serve"
+import "std:date"
 
 int tokenMaxAgeMs = 2592000000
+string assetsPath = "/static-" ++ date.now().unix().toStr()
 
 def readToken(*serve.Context c) string (
     return c.cookie("auth_token") ?? ""
@@ -24,14 +26,14 @@ def requireToken(*serve.Context c) (
 def homePage(*serve.Context c) (
     string token = readToken(c)
     if token == "" (
-        c.render("landing", {})
+        c.render("landing", { assets: assetsPath })
         return
     )
     // Older versions set this cookie from JavaScript; set it again so scripts can't read it.
     setTokenCookie(c, token)
     c.clearCookie("username")
     object user = lookupUser(token)
-    c.render("app", { username: (user.username ?? "").toStr() })
+    c.render("app", { assets: assetsPath, username: (user.username ?? "").toStr() })
 )
 
 def redirectHome(*serve.Context c) (
@@ -43,7 +45,7 @@ def authPage(*serve.Context c) (
         c.redirect(302, "/")
         return
     )
-    c.render("landing", {})
+    c.render("landing", { assets: assetsPath })
 )
 
 def refusedMessage(int status) string (
@@ -230,11 +232,19 @@ def handleImportEntries(*serve.Context c) (
 
 def handleDeleteEntry(*serve.Context c) (
     string id = c.query("id") ?? ""
+    string from = c.query("from") ?? ""
     if id == "" (
         c.json(400, { ok: false, error: "Say which code to delete." })
         return
     )
     withVault(c, def(object data) -> (
+        string nonce = entryNonce(entriesOf(data), id)
+        if from == "" (
+            return pageOutdated
+        )
+        if nonce != "" and nonce != from (
+            return entryMoved
+        )
         data.entries = removeEntry(entriesOf(data), id)
         return ""
     ))
@@ -266,7 +276,7 @@ def handlePasscode(*serve.Context c) (
         )
         array entries = []
         for entry in incoming (
-            entries = upsertEntry(entries, entry)
+            void entries.append(cleanEntry(entry))
         )
         data.salt = salt
         data.verifier = verifier

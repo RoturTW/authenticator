@@ -134,7 +134,12 @@ function fromMigration(url) {
   const data = Uint8Array.from(atob(url.searchParams.get('data').replace(/ /g, '+')), (c) => c.charCodeAt(0));
   const text = (bytes) => new TextDecoder().decode(bytes);
   const codes = [];
+  // A big export is split over several QR codes.
+  const part = { of: 1, at: 1, batch: 0 };
   for (const [field, value] of fields(data)) {
+    if (field === 3) part.of = value;
+    if (field === 4) part.at = value + 1;
+    if (field === 5) part.batch = value;
     if (field !== 1) continue;
     const item = Object.fromEntries(fields(value));
     const label = item[2] ? text(item[2]) : '';
@@ -149,12 +154,14 @@ function fromMigration(url) {
       counter: item[7],
     }));
   }
-  return codes;
+  const read = codes.filter(Boolean);
+  return { codes: read, skipped: codes.length - read.length, part };
 }
 
 export const cleanSignInCode = (value) => String(value || '').toUpperCase().replace(/O/g, '0').replace(/[IL]/g, '1').replace(/[^0-9A-F]/g, '').slice(0, 6);
 
-/* What a QR code or pasted link means: { codes }, { signIn: 'A1B2C3' }, or null. */
+/* What a QR code or pasted link means: { codes }, { signIn: 'A1B2C3' }, or null. Google
+   Authenticator's also has { skipped, part: { at, of, batch } }. */
 export function readLink(text) {
   try {
     const url = new URL(text.trim());
@@ -163,8 +170,8 @@ export function readLink(text) {
       return code ? { codes: [code] } : null;
     }
     if (url.protocol === 'otpauth-migration:') {
-      const codes = fromMigration(url).filter(Boolean);
-      return codes.length ? { codes } : null;
+      const found = fromMigration(url);
+      return found.codes.length ? found : null;
     }
     if (url.protocol === 'steam:') {
       const code = make({ issuer: 'Steam', secret: url.href.replace(/^steam:\/*/i, ''), kind: 'steam' });
@@ -220,6 +227,5 @@ export function readRecovery(text) {
   const seen = new Set();
   return text.split(/\r?\n|\t|,|\s{2,}/)
     .map((part) => part.trim().replace(/^(\d{1,2}[.)]|[-*•])\s+/, '').trim())
-    .filter((code) => code.length > 2 && code.length <= 80 && !seen.has(code) && seen.add(code))
-    .slice(0, 60);
+    .filter((code) => code && !seen.has(code) && seen.add(code));
 }

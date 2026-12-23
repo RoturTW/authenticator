@@ -86,20 +86,12 @@ class RoturApps extends HTMLElement {
       panel.style.setProperty('--room', `${under ? below : above}px`)
       panel.style.setProperty('--from', `${box.left + box.width / 2 - left}px ${under ? '0' : '100%'}`)
     }
-    panel.addEventListener('toggle', (event) => {
-      const open = event.newState === 'open'
-      button.setAttribute('aria-expanded', String(open))
-      if (open) {
-        place()
-        addEventListener('resize', place)
-      } else removeEventListener('resize', place)
-    })
-    panel.addEventListener('click', (event) => {
-      if (event.target.closest('a')) panel.hidePopover()
-    })
-    // Kept from the app underneath, which may have shortcuts on the same keys.
-    this.addEventListener('keydown', (event) => {
-      if (!panel.matches(':popover-open') || event.ctrlKey || event.metaKey || event.altKey) return
+    // Caught before the app underneath, which may have shortcuts on the same keys, and wherever
+    // the focus is: Safari doesn't focus a button that's clicked. Escape and Enter still do
+    // what the browser does with them.
+    const keys = (event) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return
+      event.stopPropagation()
       const at = links.indexOf(document.activeElement)
       const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: COLUMNS, ArrowUp: -COLUMNS }[event.key]
       let next
@@ -113,10 +105,30 @@ class RoturApps extends HTMLElement {
           .map((i) => (i + from) % links.length)
           .find((i) => links[i].textContent.toLowerCase().startsWith(event.key.toLowerCase()))
       } else return
-      event.stopPropagation()
-      if (event.key.length > 1) event.preventDefault()
+      event.preventDefault()
       links[next]?.focus()
+    }
+    this.release = () => {
+      removeEventListener('resize', place)
+      removeEventListener('keydown', keys, true)
+      button.setAttribute('aria-expanded', 'false')
+    }
+    panel.addEventListener('toggle', (event) => {
+      const open = event.newState === 'open'
+      this.release()
+      button.setAttribute('aria-expanded', String(open))
+      if (!open) return
+      place()
+      addEventListener('resize', place)
+      addEventListener('keydown', keys, true)
     })
+    panel.addEventListener('click', (event) => {
+      if (event.target.closest('a')) panel.hidePopover()
+    })
+  }
+
+  disconnectedCallback() {
+    this.release?.()
   }
 }
 

@@ -46,7 +46,7 @@ testing.equal(saveProblem(vaultData, { id: "a", from: "n0" }, "v1"), entryMoved)
 testing.equal(saveProblem(vaultData, { id: "a" }, "v1"), entryMoved)
 testing.equal(saveProblem(vaultData, { id: "gone", from: "n9" }, "v1"), entryMoved)
 testing.equal(saveProblem(vaultData, { id: "new" }, "v0"), passcodeMoved)
-testing.equal(saveProblem(vaultData, { id: "new" }, ""), passcodeMoved)
+testing.equal(saveProblem(vaultData, { id: "new" }, ""), pageOutdated)
 
 // A new passcode must bring back every entry, each once, or some would be lost.
 testing.equal(rekeyProblem(vaultData, [{ id: "a", from: "n1" }, { id: "b", from: "n2" }], "v1"), "")
@@ -55,3 +55,8 @@ testing.equal(rekeyProblem(vaultData, [{ id: "a", from: "n1" }, { id: "a", from:
 testing.equal(rekeyProblem(vaultData, [{ id: "a", from: "n1" }, { id: "b", from: "n0" }], "v1"), entryMoved)
 testing.equal(rekeyProblem({ verifier: "v1", entries: [] }, [], "v0"), passcodeMoved)
 testing.assert(isStale(entryMoved) and isStale(passcodeMoved) and !isStale("Set a passcode first."))
+
+// Two entries an old version left with one id are told apart, the same way each time.
+array twins = [{ id: "a", nonce: "n1" }, { id: "a", nonce: "n2" }, { id: "a~2", nonce: "n3" }]
+testing.equal(uniqueIds(twins).map(def(object entry) -> (entry.id.toStr())), ["a", "a~2", "a~2~2"])
+testing.equal(uniqueIds([{ id: "a" }, { id: "b" }]).len, 2)

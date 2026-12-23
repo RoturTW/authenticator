@@ -128,6 +128,7 @@ def readVault(string token) object (
     object data = json.parse(entry[DATA + 1].toStr(), { type: "object" }) catch (
         return { ok: false, status: 502 }
     )
+    data.entries = uniqueIds(entriesOf(data))
     return { ok: true, username: username, uuid: entry[UUID + 1].toStr(), data: data }
 )
 
@@ -202,6 +203,7 @@ def changeVault(string token, string username, def change) object (
 
 // What changeVault answers with 409: the page asking is behind and should read the vault again.
 string passcodeMoved = "Your passcode was changed somewhere else. Enter the new one."
+string pageOutdated = "roturAuth has been updated. Reload the page to carry on."
 string entryMoved = "That was changed on another device, so we've loaded the latest. Try again."
 
 def isStale(string problem) boolean (
@@ -217,9 +219,32 @@ def isEncryptedEntry(object entry) boolean (
     return true
 )
 
+def cleanEntry(object entry) object (
+    return { id: entry.id.toStr(), nonce: entry.nonce.toStr(), ciphertext: entry.ciphertext.toStr() }
+)
+
+// Old versions could leave two entries with one id, when an edit's delete failed and its add
+// didn't. Every read gives the later ones the same new ids, and the next save keeps them.
+def uniqueIds(array entries) array (
+    object seen = {}
+    array unique = []
+    for entry in entries (
+        string id = entry.id.toStr()
+        int copy = 2
+        while seen.contains(id) (
+            id = entry.id.toStr() ++ "~" ++ copy.toStr()
+            copy += 1
+        )
+        seen[id] = true
+        entry.id = id
+        void unique.append(entry)
+    )
+    return unique
+)
+
 // Replaces the entry with the same id where it is, or adds it at the end.
 def upsertEntry(array entries, object entry) array (
-    object clean = { id: entry.id.toStr(), nonce: entry.nonce.toStr(), ciphertext: entry.ciphertext.toStr() }
+    object clean = cleanEntry(entry)
     for i entries.len (
         if entries[i].id.toStr() == clean.id (
             entries[i] = clean
@@ -260,6 +285,9 @@ def entryNonce(array entries, string id) string (
 // vault has now; from is the nonce of the version it was made from, "" for a new entry, so a
 // page left open on another device can't put back an old copy.
 def saveProblem(object data, object entry, string verifier) string (
+    if verifier == "" (
+        return pageOutdated
+    )
     if data.verifier == null or verifier != data.verifier.toStr() (
         return passcodeMoved
     )

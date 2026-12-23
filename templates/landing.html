@@ -9,20 +9,20 @@
   <link rel="manifest" href="/static/manifest.json">
   <link rel="icon" href="/static/icons/icon-192.png">
   <link rel="apple-touch-icon" href="/static/icons/icon-192.png">
-  <link rel="stylesheet" href="/static/rotur-ui/fonts.css">
-  <link rel="stylesheet" href="/static/rotur-ui/tokens.css">
-  <link rel="stylesheet" href="/static/rotur-ui/base.css">
-  <link rel="stylesheet" href="/static/rotur-ui/components.css">
-  <link rel="stylesheet" href="/static/rotur-ui/apps/apps.css">
-  <link rel="stylesheet" href="/static/rotur-ui/motifs/motifs.css">
-  <link rel="stylesheet" href="/static/app.css">
-  <script src="/static/scripts/accent.js"></script>
-  <script type="module" src="/static/rotur-ui/apps/apps.js"></script>
+  <link rel="stylesheet" href="{{ assets }}/rotur-ui/fonts.css">
+  <link rel="stylesheet" href="{{ assets }}/rotur-ui/tokens.css">
+  <link rel="stylesheet" href="{{ assets }}/rotur-ui/base.css">
+  <link rel="stylesheet" href="{{ assets }}/rotur-ui/components.css">
+  <link rel="stylesheet" href="{{ assets }}/rotur-ui/apps/apps.css">
+  <link rel="stylesheet" href="{{ assets }}/rotur-ui/motifs/motifs.css">
+  <link rel="stylesheet" href="{{ assets }}/app.css">
+  <script src="{{ assets }}/scripts/accent.js"></script>
+  <script type="module" src="{{ assets }}/rotur-ui/apps/apps.js"></script>
 </head>
 <body>
   <div class="r-signin">
     <header class="r-signin__header">
-      <a class="r-brand" href="/"><svg aria-hidden="true"><use href="/static/icons.svg#key-round"/></svg>roturAuth</a>
+      <a class="r-brand" href="/"><svg aria-hidden="true"><use href="{{ assets }}/icons.svg#key-round"/></svg>roturAuth</a>
       <rotur-apps app="authenticator"></rotur-apps>
     </header>
     <main class="r-signin__main r-signin__main--split">
@@ -38,6 +38,6 @@
       <div class="r-signin__art"><div class="r-motif r-motif--authenticator" aria-hidden="true"><i><svg viewBox="0 0 56 56"><circle cx="28" cy="28" r="25"/><circle cx="28" cy="28" r="25"/></svg><i><b></b><b></b><b></b><b></b><b></b><b></b></i></i></div></div>
     </main>
   </div>
-  <script src="/static/scripts/sign-in.js"></script>
+  <script src="{{ assets }}/scripts/sign-in.js"></script>
 </body>
 </html>

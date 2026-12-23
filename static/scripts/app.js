@@ -2,8 +2,8 @@ import { cleanSecret, cleanSignInCode, generate, isSecret, periodOf, readExport,
 import { isOffline, vault } from './vault.js';
 
 const $ = (id) => document.getElementById(id);
-const icon = (name) => `<svg aria-hidden="true"><use href="/static/icons.svg#${name}"/></svg>`;
-const username = document.documentElement.dataset.user;
+const ICONS = new URL('../icons.svg', import.meta.url).pathname;
+const icon = (name) => `<svg aria-hidden="true"><use href="${ICONS}#${name}"/></svg>`;
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 function make(tag, className, text) {
@@ -28,7 +28,8 @@ function showView() {
   }
   document.title = name === 'codes' ? 'roturAuth' : `${VIEWS[name]} · roturAuth`;
   if (name === 'approve' && matchMedia('(pointer: fine)').matches) $('approve-code').focus();
-  if (name !== 'codes' && passcode.mode === 'current') cancelChange();
+  // Once the new one is being saved it carries on.
+  if (name !== 'codes' && passcode.changing && (!passcode.busy || passcode.mode === 'current')) cancelChange();
   window.scrollTo(0, 0);
 }
 
@@ -50,7 +51,7 @@ async function start() {
 
 function showOpenError(error) {
   const refused = error.status === 401;
-  $('error-icon').setAttribute('href', `/static/icons.svg#${isOffline(error) ? 'wifi-off' : 'circle-alert'}`);
+  $('error-icon').setAttribute('href', `${ICONS}#${isOffline(error) ? 'wifi-off' : 'circle-alert'}`);
   $('error-title').textContent = refused ? 'Sign in again' : "Couldn't open your codes";
   $('error-text').textContent = refused ? 'Your sign-in ran out. Your codes are still there.' : `${error.message} Your codes are still there.`;
   $('error-action').textContent = refused ? 'Sign in again' : 'Try again';
@@ -86,6 +87,8 @@ function ask(mode, message = '') {
   $('passcode-foot').hidden = !$('passcode-foot').textContent;
   paintDots();
   showCodes('codes-passcode');
+  // So a screen reader says which step this is.
+  if (!$('view-codes').hidden) $('passcode-title').focus();
 }
 
 function footPressed() {
@@ -126,6 +129,7 @@ function press(key) {
     $('passcode-message').textContent = '';
   }
   paintDots();
+  say(`${passcode.digits.length} of 6`);
   if (passcode.digits.length === 6) submitPasscode();
 }
 
@@ -141,6 +145,8 @@ async function submitPasscode() {
     shake();
     return;
   }
+  // False once this step was left while its answer was on the way.
+  const here = () => passcode.mode === mode && passcode.changing === changing;
   passcode.busy = true;
   $('codes-passcode').classList.add('is-busy');
   try {
@@ -152,10 +158,14 @@ async function submitPasscode() {
       opened();
       if (changing) toast('Passcode changed');
     } else if (mode === 'current') {
-      if (await vault.matches(digits)) ask('choose');
+      const right = await vault.matches(digits);
+      if (!here()) return;
+      if (right) ask('choose');
       else wrong();
     } else if (await unlock(digits)) {
       opened();
+    } else if (!vault.lock) {
+      ask('choose', 'Your codes were cleared on another device.');
     } else {
       wrong();
     }
@@ -193,21 +203,19 @@ function wrong() {
 function opened() {
   passcode.mode = '';
   passcode.digits = '';
-  lastRead = Date.now();
   showCodes('codes-open');
   render();
   tick();
-  if (waiting) {
-    const codes = waiting;
-    waiting = null;
-    addCodes(codes).catch((error) => toast(error.message, { danger: true }));
-  }
+  // It may have been locked a long time, with changes made on another device since.
+  if (Date.now() - vault.loadedAt > 5000) reread();
+  if (waiting) addWaiting();
 }
 
 function lock() {
   closeMenu();
   for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
   vault.close();
+  hideToast();
   $('search').value = '';
   $('code-list').replaceChildren();
   ask('unlock');
@@ -231,36 +239,60 @@ function openReset() {
 
 /* ---------- Staying up to date ---------- */
 
-let lastRead = 0;
-
 /* A save was refused because another device got there first: show what's there now. */
 async function catchUp(error) {
+  let fresh;
   try {
-    if (await vault.refresh()) {
-      showCodes('codes-open');
-      render();
-      toast(error.message, { danger: true });
-      return;
-    }
+    fresh = await vault.refresh();
   } catch (failed) {
-    toast(failed.message, { danger: true });
+    vault.close();
+    showOpenError(failed);
     return;
   }
-  for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
-  $('code-list').replaceChildren();
-  ask(vault.lock ? 'unlock' : 'choose', vault.lock ? 'Your passcode was changed on another device. Enter the new one.' : '');
+  if (fresh === null) return;
+  if (!fresh) return moved();
+  showCodes('codes-open');
+  render();
+  toast(error.message, { danger: true });
 }
 
-/* Runs one change to the vault at a time, with its button busy. Resolves to whether it worked. */
-let working = false;
-async function change(run, { button, onError } = {}) {
-  if (working) return false;
-  working = true;
-  button?.setAttribute('aria-busy', 'true');
+/* The passcode was changed, or everything cleared, on another device. */
+function moved() {
+  for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
+  $('code-list').replaceChildren();
+  passcode.changing = false;
+  if (vault.lock) ask('unlock', 'Your passcode was changed on another device. Enter the new one.');
+  else ask('choose', 'Your codes were cleared on another device.');
+}
+
+/* Shows what other devices have saved. Quiet when it can't: what's here still works. */
+function reread() {
+  return change(async () => {
+    const fresh = await vault.refresh();
+    if (fresh) render();
+    else if (fresh === false) moved();
+  }, { onError: () => {} });
+}
+
+/* Changes to the vault take turns. The button is busy until its own is done, so pressing it
+   twice only counts once. Resolves to whether it worked. */
+let turn = Promise.resolve();
+function change(run, options = {}) {
+  if (options.button?.getAttribute('aria-busy')) return Promise.resolve(false);
+  options.button?.setAttribute('aria-busy', 'true');
+  const mine = turn.then(() => takeTurn(run, options));
+  turn = mine;
+  return mine;
+}
+
+async function takeTurn(run, { button, onError }) {
+  const { key } = vault;
   try {
     await run();
     return true;
   } catch (error) {
+    // Locked meanwhile, so there's nothing here to put right.
+    if (key && !vault.key) return false;
     if (error.status === 409) {
       for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
       await catchUp(error);
@@ -268,20 +300,14 @@ async function change(run, { button, onError } = {}) {
     else toast(error.message, { danger: true });
     return false;
   } finally {
-    working = false;
     button?.removeAttribute('aria-busy');
   }
 }
 
-async function cameBack() {
+function cameBack() {
   if (document.hidden || !vault.key) return;
   tick();
-  if (Date.now() - lastRead < 60_000 || working || passcode.changing || document.querySelector('dialog[open]')) return;
-  lastRead = Date.now();
-  await change(async () => {
-    if (await vault.refresh()) render();
-    else ask(vault.lock ? 'unlock' : 'choose', 'Your passcode was changed on another device. Enter the new one.');
-  }, { onError: () => {} });
+  if (Date.now() - vault.loadedAt > 60_000 && !passcode.changing && !document.querySelector('dialog[open]')) reread();
 }
 
 /* ---------- Codes ---------- */
@@ -340,7 +366,8 @@ function tile(id, code, fresh) {
     next.setAttribute('aria-label', `Next ${label(code)} code`);
     next.title = 'Next code';
     next.addEventListener('click', () => change(async () => {
-      const now = find(id).code;
+      const now = find(id)?.code;
+      if (!now) return;
       await vault.save(id, { ...now, counter: (Number(now.counter) || 0) + 1 });
       paint();
     }, { button: next }));
@@ -433,7 +460,7 @@ async function copyCode(id, li) {
 /* Codes scanned while locked, added once it's open. */
 let waiting = null;
 
-async function addCodes(found, { where = 'here' } = {}) {
+async function addCodes(found, { skipped = 0, part } = {}) {
   const have = new Map(vault.codes.filter((c) => c.code).map(({ code }) => [cleanSecret(code.secret), code]));
   const fresh = [];
   for (const code of found) {
@@ -442,13 +469,51 @@ async function addCodes(found, { where = 'here' } = {}) {
     fresh.push(code);
   }
   const already = found.length - fresh.length;
-  if (!fresh.length) throw new Error(found.length === 1 ? `That's already here, as ${label(have.get(found[0].secret))}.` : `All of those are already ${where}.`);
-  const ids = await vault.addAll(fresh);
-  $('add-dialog').close();
+  if (!fresh.length && !(part?.of > 1)) throw new Error(found.length === 1 ? `That's already here, as ${label(have.get(found[0].secret))}.` : 'All of those are already here.');
+  const ids = fresh.length ? await vault.addAll(fresh) : [];
   $('search').value = '';
-  location.hash = 'codes';
   render(ids);
-  toast(`${fresh.length === 1 ? `Added ${label(fresh[0])}` : `Added ${plural(fresh.length, 'code')}`}${already ? `. ${already} already here` : ''}`);
+  const missed = skipped ? `. ${skipped} couldn't be read` : '';
+  const said = `${fresh.length === 1 ? `Added ${label(fresh[0])}` : `Added ${plural(fresh.length, 'code')}`}${already ? `. ${already} already here` : ''}${missed}`;
+  if (part?.of > 1 && nextPart(part)) {
+    if (missed) toast(said, { danger: true });
+    return;
+  }
+  $('add-dialog').close();
+  location.hash = 'codes';
+  toast(said, { danger: !!missed });
+}
+
+/* Which QR codes of a big Google Authenticator export have been scanned. Keeps the camera
+   going and says how many are left, or false once that was the last. */
+let batch = { id: null, seen: new Set() };
+function nextPart({ at, of, batch: id }) {
+  if (batch.id !== id) batch = { id, seen: new Set() };
+  batch.seen.add(at);
+  if (batch.seen.size >= of) {
+    batch = { id: null, seen: new Set() };
+    return false;
+  }
+  location.hash = 'codes';
+  if (!$('add-dialog').open) openAdd();
+  $('scan-hint').dataset.text = `That was ${batch.seen.size} of ${of}. Show the next QR code.`;
+  showScan(true);
+  return true;
+}
+
+function addWaiting() {
+  const { codes, ...rest } = waiting;
+  return change(async () => {
+    await addCodes(codes, rest);
+    waiting = null;
+  }, {
+    onError: (error) => {
+      if (error.status === undefined) {
+        waiting = null;
+        toast(error.message, { danger: true });
+      } else toast(error.message, { danger: true, action: ['Try again', () => { if (waiting && vault.key) addWaiting(); }] });
+    },
+  });
 }
 
 /* A QR code from the camera, a picture or the clipboard. Throws what to tell the person. */
@@ -463,19 +528,20 @@ async function useLink(text) {
     return;
   }
   if (!vault.key) {
-    waiting = found.codes;
+    waiting = found;
     $('add-dialog').close();
     location.hash = 'codes';
     toast(`Unlock your codes to add ${found.codes.length === 1 ? label(found.codes[0]) : 'those'}`);
     return;
   }
   let problem;
-  await change(() => addCodes(found.codes), { onError: (error) => { problem = error; } });
+  await change(() => addCodes(found.codes, found), { onError: (error) => { problem = error; } });
   if (problem) throw problem;
 }
 
 let scanner = null;
 let scanning = null;
+let retry;
 
 function openAdd({ device = false } = {}) {
   closeMenu();
@@ -512,18 +578,17 @@ function reader() {
 }
 
 async function startCamera() {
+  await stopCamera();
+  if (!wantsCamera()) return;
   scanHint();
   $('scanner').hidden = !navigator.mediaDevices?.getUserMedia;
   if ($('scanner').hidden) {
     scanHint('No camera here. Use a screenshot of the QR code, or paste one.');
     return;
   }
-  // Wait for the last one to let go of the camera, or the new one can't have it.
-  await scanning?.catch(() => {});
-  if (!wantsCamera()) return;
   let done = false;
   const box = (w, h) => { const side = Math.max(60, Math.floor(Math.min(w, h) * 0.7)); return { width: side, height: side }; };
-  scanning = (async () => reader().start({ facingMode: 'environment' }, { fps: 10, qrbox: box }, async (text) => {
+  const mine = (async () => reader().start({ facingMode: 'environment' }, { fps: 10, qrbox: box }, async (text) => {
     if (done) return;
     done = true;
     await stopCamera();
@@ -531,13 +596,14 @@ async function startCamera() {
       await useLink(text);
     } catch (error) {
       scanHint(error.message, true);
-      setTimeout(() => { if (wantsCamera()) startCamera(); }, 2500);
+      retry = setTimeout(startCamera, 2500);
     }
   }, () => {}))();
+  scanning = mine;
   try {
-    await scanning;
-    if (!wantsCamera()) await stopCamera();
+    await mine;
   } catch (error) {
+    if (scanning !== mine) return;
     scanning = null;
     $('scanner').hidden = true;
     scanHint(/permission|notallowed/i.test(String(error?.name || error))
@@ -546,13 +612,14 @@ async function startCamera() {
   }
 }
 
-async function stopCamera() {
+/* Stopping takes a moment, and the camera can't be started again until it's done. */
+let stopping = Promise.resolve();
+function stopCamera() {
+  clearTimeout(retry);
   const running = scanning;
   scanning = null;
-  if (!running) return;
-  scanning = running.then(() => scanner.stop()).catch(() => {}).then(() => {});
-  await scanning;
-  scanning = null;
+  if (running) stopping = stopping.then(() => running).then(() => scanner.stop()).catch(() => {});
+  return stopping;
 }
 
 async function readImage(file) {
@@ -678,13 +745,21 @@ function openDelete(id) {
   $('delete-dialog').showModal();
 }
 
+/* Undo stays on offer until it works: this may be the only copy of the code. */
+function offerUndo(entry, message, danger) {
+  toast(message, { danger, action: ['Undo', () => change(async () => {
+    await vault.putBack(entry);
+    render([entry.id]);
+  }, { onError: (error) => offerUndo(entry, error.message, true) })] });
+}
+
 async function deleteCode() {
   const entry = find(editing);
   await change(async () => {
     await vault.remove(entry.id);
     $('delete-dialog').close();
     render();
-    toast(`Deleted ${label(entry.code)}`, { action: ['Undo', () => change(async () => { await vault.putBack(entry); render([entry.id]); })] });
+    offerUndo(entry, `Deleted ${label(entry.code)}`);
   }, { button: $('delete-submit') });
 }
 
@@ -697,8 +772,7 @@ async function importFile(file) {
   if (!found) return toast("Couldn't read that file. If the export is encrypted, export it again without a password.", { danger: true });
   if (!found.codes.length) return toast('There are no codes in that file.', { danger: true });
   await change(async () => {
-    await addCodes(found.codes);
-    if (found.skipped) toast(`Added ${plural(found.codes.length, 'code')}. ${found.skipped} couldn't be read`, { danger: true });
+    await addCodes(found.codes, found);
   });
 }
 
@@ -789,8 +863,7 @@ function menuKeys(event) {
 
 /* Read out by screen readers without anything on screen. */
 function say(text) {
-  const region = $('toasts');
-  region.replaceChildren(make('span', 'sr-only', text));
+  $('said').textContent = text;
 }
 
 let toastTimer;
@@ -801,7 +874,7 @@ function toast(message, { danger, action } = {}) {
   el.append(make('span', '', message));
   if (action) {
     const button = make('button', 'r-link-btn toast__action', action[0]);
-    button.addEventListener('click', () => { el.remove(); action[1](); });
+    button.addEventListener('click', () => { hideToast(); action[1](); });
     el.append(button);
   }
   // Shown again each time so it sits above a dialog opened since the last one.
@@ -809,7 +882,13 @@ function toast(message, { danger, action } = {}) {
   region.showPopover?.();
   region.replaceChildren(el);
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.remove(); if (region.matches?.(':popover-open')) region.hidePopover(); }, action || danger ? 8000 : 4000);
+  toastTimer = setTimeout(hideToast, action ? 12000 : danger ? 8000 : 4000);
+}
+
+function hideToast() {
+  const region = $('toasts');
+  region.replaceChildren();
+  if (region.matches?.(':popover-open')) region.hidePopover();
 }
 
 /* ---------- Wiring ---------- */
